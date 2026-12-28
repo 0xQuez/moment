@@ -5,16 +5,19 @@ who they are, where they are, and what is happening around them right now. The b
 [`SPEC.md`](./SPEC.md); the locked decisions are [`PLAN.md`](./PLAN.md); the rules for changing
 this repo are [`AGENTS.md`](./AGENTS.md).
 
-Status: **v1 feature-complete on `main` (engine + API + `/` + `/board` + `/m/[id]` + a passing
-Playwright suite)**. `src/engine/` is complete for generator `v1.0.0` and covered by the
-determinism suite; the `/api/*` routes, Open-Meteo weather, geo resolution, Supabase persistence +
-Storage uploads and the abuse/privacy controls are in; `/` runs the frame-zero vinyl loader, the
-p5 artwork, the synthesized Tone.js score, the inline ten-row editor, the `?clock=` test,
-posting/freeze/ownership stamp and the revisit strip; `/board` and `/m/[id]` replay posted moments
-live from their frozen records with a snapshot compatibility gate, a bulletproof fallback to the
-saved image and client error reporting; `npm run verify` runs the unit + determinism suites, the
-production build and a Desktop + Mobile Playwright suite against the built server. Deploy, the
-nightly replay job and the load test are M5.
+Status: **v1 shipped — live at <https://moment.quez.tech>** (Vercel project `moment`, team
+`0xquezs-projects`; production builds from `main`; TLS 1.3 on the wildcard `*.quez.tech`
+certificate). `src/engine/` is frozen at generator `v1.0.0` and covered by the determinism suite —
+`docs/gen-v1-freeze.sha256` is the lock, not a promise; the `/api/*` routes, Open-Meteo weather,
+geo resolution, Supabase persistence + Storage uploads and the abuse/privacy controls are in; `/`
+runs the frame-zero vinyl loader, the p5 artwork, the synthesized Tone.js score, the inline ten-row
+editor, the `?clock=` test, posting/freeze/ownership stamp and the revisit strip; `/board` and
+`/m/[id]` replay posted moments live from their frozen records with a snapshot compatibility gate,
+a bulletproof fallback to the saved image and client error reporting; `npm run verify` runs the
+unit + determinism suites, the production build and a Desktop + Mobile Playwright suite against the
+built server. The reliability evidence — nightly GitHub Actions + Playwright replay check, measured
+100-concurrent-visitor load numbers, the real `429` from the 60/min per-IP limit, the Supabase
+free-tier ceiling — is in [Live deployment and reliability](#live-deployment-and-reliability).
 
 ## What is here
 
@@ -50,6 +53,11 @@ nightly replay job and the load test are M5.
 | `public/vendor/` | Byte-identical `p5.min.js` + `Tone.js` plus their licence files. |
 | `scripts/sync-vendor.mjs` | Copies the bundles out of `node_modules`, asserts SHA-256, writes `docs/vendor-pins.json`. |
 | `scripts/sync-engine-tokens.mjs` | Regenerates `src/engine/tokens-v1.js` from `docs/design-tokens.json`. |
+| `scripts/nightly-replay-check.mjs` | The nightly job: replays the 10 newest live moments in headless Chromium and diffs each canvas against its saved snapshot (`< 2%` + palette hash). |
+| `scripts/load-test.mjs` | The 100-concurrent-visitor load test: page + vendor assets + `/board`, 10 real browser first frames, 45 concurrent `/api/world` calls, then the `429` proof. |
+| `.github/workflows/nightly-replay.yml` | Nightly `0 6 * * *` + `workflow_dispatch` on `ubuntu-latest`, Node 22, Playwright Chromium, the replay check against `https://moment.quez.tech`. |
+| `docs/gen-v1-freeze.sha256` | The frozen bytes of the v1.0.0 render path; `tests/determinism.test.mjs` re-hashes it on every run. |
+| `.vercelignore` | Keeps `.env.local`, test output and `.next` out of a deployment upload. |
 | `tests/determinism.test.mjs` | Purity, golden hash vectors, ten-input sensitivity, rare traits, day/night, renderer, pins. |
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
@@ -72,6 +80,9 @@ npm run build            # next build (turbopack + TypeScript)
 npm run test:e2e         # Playwright desktop (1280x800) + mobile (390x844) against the built app
 npm run verify           # test:unit && build && test:e2e — the gate for any change
 npm run dev              # dev server on :3000
+
+node scripts/nightly-replay-check.mjs   # replay the 10 newest live moments (TARGET_URL overrides the target)
+node scripts/load-test.mjs              # 100 concurrent visitors + first frames + the 60/min limit proof
 ```
 
 `npm run test:e2e` boots the production build itself (`next start` on **:3100**, so a dev server
@@ -85,6 +96,228 @@ together with its Storage objects, reports and replay-error rows. `global-setup.
 
 `npm run test:determinism` prints the golden `seed` and `paletteHash` for the three fixtures in
 `tests/fixtures.mjs` on every run.
+
+## Live deployment and reliability
+
+### The live site
+
+| | |
+| --- | --- |
+| URL | <https://moment.quez.tech> — `HTTP/2 200`, TLS 1.3, `*.quez.tech` certificate (Let's Encrypt) |
+| Hosting | Vercel project `0xquezs-projects/moment`, Git-connected to `github.com/0xQuez/moment`, so a push to `main` builds production |
+| Production env | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `IP_HASH_SALT`, `NEXT_PUBLIC_SITE_URL=https://moment.quez.tech` — set on the project, never in the repo |
+| Domain | `moment.quez.tech` attached to the project; no DNS record was needed because `*.quez.tech` already answers as a Vercel alias (`vercel domains verify` reports `domainOwnership: current-scope`) |
+| Runtime | Node 22 locally (`engines: ">=22.0.0"`); the Vercel project's Node runtime builds the deployment |
+
+The five Production variables are the only place the secrets exist in the deployed system. They were
+added by piping the value from `.env.local` on **stdin** — `vercel env add` reads stdin, and
+`--value` would have put the secret in argv where `ps` can see it:
+
+```bash
+vercel link --yes --scope 0xquezs-projects --project moment   # creates the project + connects the repo
+while IFS='=' read -r key value; do
+  case "$key" in
+    SUPABASE_URL|SUPABASE_ANON_KEY|SUPABASE_SERVICE_ROLE_KEY|IP_HASH_SALT)
+      printf '%s' "$value" | vercel env add "$key" production --force ;;
+  esac
+done < .env.local
+printf '%s\n' 'https://moment.quez.tech' | vercel env add NEXT_PUBLIC_SITE_URL production --force --type config
+vercel deploy --prod --yes --scope 0xquezs-projects
+vercel domains add moment.quez.tech moment --scope 0xquezs-projects
+curl -sI https://moment.quez.tech | head -1                  # HTTP/2 200
+```
+
+`.vercelignore` keeps `.env.local` (which also carries the CLI's `VERCEL_OIDC_TOKEN`), `.next` and
+the test output out of a deployment upload — the deployed build reads the project's env vars, never
+a local file. `vercel link` added `.vercel` and `.env*` to `.gitignore`; `!.env.example` keeps the
+example file visible.
+
+### The freeze lock: `docs/gen-v1-freeze.sha256`
+
+`gen-v1.js` freezes the moment the first moment is posted — every record carries
+`generator_version: "v1.0.0"` and is replayed by those exact bytes. A comment in `AGENTS.md` is not
+a lock, so the bytes live in [`docs/gen-v1-freeze.sha256`](./docs/gen-v1-freeze.sha256) and
+`tests/determinism.test.mjs` hashes them on every run. Four files are frozen, because the render
+path is `gen-v1.js` plus the three modules it imports: `gen-v1.js`, `prng.js`, `astro.js` and
+`tokens-v1.js` (a change to `isFullMoon` or to a keyframe table repaints posted art just as surely
+as a change to `renderFrame`).
+
+```
+8394ed52…b2576c  src/engine/gen-v1.js
+4546f293…73f59   src/engine/prng.js
+a3dfa6f9…7354e   src/engine/astro.js
+8e4748db…aef6e   src/engine/tokens-v1.js
+```
+
+Verified both ways: the check passes on the current tree, and appending a single comment line to
+`gen-v1.js` fails it —
+
+```
+$ node --test tests/determinism.test.mjs      # after appending one comment line to gen-v1.js
+not ok 32 - freeze: the v1.0.0 engine files still hash to docs/gen-v1-freeze.sha256
+    src/engine/gen-v1.js changed after the v1.0.0 freeze. Posted moments replay with these bytes, so a fix ships as a new patch file (src/engine/gen-v1.0.1.js registered in registry.js); do not edit docs/gen-v1-freeze.sha256
+```
+
+A fix therefore ships as a **new** file, and this manifest is never edited:
+
+1. copy `gen-v1.js` to `gen-v1.0.1.js`, set `GENERATOR_VERSION = 'v1.0.1'` inside it, change the fix;
+2. generate `src/engine/tokens-v1.0.1.js` if the patch needs different token numbers;
+3. register `'v1.0.1': genV1_0_1` in `src/engine/registry.js` (the `'v1.0.0'` entry never moves, and
+   `LATEST_GENERATOR_VERSION` moves only when the patch is the version new posts get);
+4. old moments keep `v1.0.0` and keep rendering with the frozen module; new posts get `v1.0.1`.
+
+`shasum -a 256 -c docs/gen-v1-freeze.sha256` (or `sha256sum -c` on Linux) checks the same thing by
+hand. Two live moments (`Moment #33, Cape Coral, 5:52 PM` and `Moment #35, Tokyo, 7:52 AM`) were
+posted on the live site before the manifest was committed, so the lock is anchored to real records.
+
+### The nightly replay check
+
+`scripts/nightly-replay-check.mjs` runs the promise the site makes about posted moments: a moment
+frozen months ago still renders, from its stored record alone, to the same palette and the same
+pixels as the snapshot the visitor was shown.
+
+```bash
+TARGET_URL=https://moment.quez.tech node scripts/nightly-replay-check.mjs   # exit 0 = every sampled moment passed
+```
+
+For up to 10 moments from `GET /api/moments?limit=10` it opens `/m/{id}?verifySnapshot=1` in
+headless Chromium, waits for `window.__MOMENT_REPLAY_READY__`, captures the 800x1000 canvas as a PNG
+buffer, downloads `moment.snapshot_url`, and checks `replay.paletteHash === moment.palette_hash`
+plus the mean absolute RGB difference over all 800x1000 pixels (`< 2.0%`), the seed and `snapshot_t`
+in the page's ready object, and that the stored image is the same 800x1000. The pixel arithmetic
+runs in the browser because that is where the pixels already are (Node has no image decoder); the
+formula is the one in `src/lib/snapshot-gate.ts`. It exits `1` on any failed moment **or on an empty
+sample** — a site with zero posted moments is not a passing replay check.
+
+```
+Nightly replay check — https://moment.quez.tech
+Sampled 2 posted moments from GET /api/moments?limit=10
+Gate: replay.paletteHash === moment.palette_hash AND meanAbsPixelDiffPct < 2.0% (all 800x1000 pixels)
+----------------------------------------------------------------------------------------------------------------------------
+  #    seq  moment                              gen      palette      diff %    canvas PNG     saved img  frame       result
+----------------------------------------------------------------------------------------------------------------------------
+  1     35  Moment #35, Tokyo, 7:52 AM          v1.0.0   match         0.270      247.6 KB       16.1 KB  800x1000    PASS
+  2     33  Moment #33, Cape Coral, 5:52 PM     v1.0.0   match         0.301      245.0 KB       18.2 KB  800x1000    PASS
+----------------------------------------------------------------------------------------------------------------------------
+  worst mean absolute pixel diff 0.301% — mean 0.285% (gate 2.0%)
+Summary: 2/2 passed, 0 failed
+```
+
+The 0.27–0.30% floor is the lossy WebP the snapshot is stored as (quality 0.94) — the same number
+the browser gate measures, seven times under the 2% pass mark, while two different worlds differ by
+36%. The same output came back from the GitHub runner
+([run 52403150611](https://github.com/0xQuez/moment/actions/runs/52403150611),
+[52404298404](https://github.com/0xQuez/moment/actions/runs/52404298404) — both green, the second on
+`actions/checkout@v7` + `actions/setup-node@v7`).
+
+`.github/workflows/nightly-replay.yml` runs it on `schedule: [{ cron: '0 6 * * *' }]` (06:00 UTC) and
+on `workflow_dispatch`, on `ubuntu-latest` with Node 22: `npm ci`, `npx playwright install --with-deps
+chromium`, then the script against `https://moment.quez.tech`. Three things worth knowing: GitHub
+only reads `schedule`/`workflow_dispatch` from the **default branch** (`gh workflow run
+nightly-replay.yml` answers `404 workflow … not found on the default branch` until the workflow file
+is on `main`), a scheduled workflow is disabled after 60 days without repo activity, and Vercel cron
+cannot host Chromium — which is why this is GitHub Actions and not a Vercel cron job.
+
+### The 100-concurrent-visitor load test
+
+```bash
+node scripts/load-test.mjs          # TARGET_URL overrides the target; exits 1 on any failed gate
+```
+
+There is no rate-limit bypass header and no lowered cap: the test runs against the production budget
+a visitor meets (60 page loads/min per IP hash, 5 posts/hour). Order is deliberate — A (no rate
+limit) → B (10 page loads, each one `/api/world`) → C (45 more): 55 of the 60/min budget is consumed
+on purpose so the overflow probe trips the limit after a handful of extra calls.
+
+```
+Moment load test — https://moment.quez.tech
+node v22.22.3 — 2026-12-28T23:03:45.878Z — gates: p95 < 3000 ms and 0 errors
+
+TEST A — 100 concurrent visitors x (/, /vendor/p5.min.js, /vendor/Tone.js, /board) = 400 concurrent requests
+  GET /                   n= 100  p50=  912 ms  p95= 1532 ms  p99= 2069 ms  max= 2430 ms  mean=  947 ms  errors=0
+  GET /vendor/p5.min.js   n= 100  p50= 1482 ms  p95= 1913 ms  p99= 2238 ms  max= 2239 ms  mean= 1505 ms  errors=0
+  GET /vendor/Tone.js     n= 100  p50= 1254 ms  p95= 1659 ms  p99= 2036 ms  max= 3143 ms  mean= 1239 ms  errors=0
+  GET /board              n= 100  p50=  918 ms  p95= 1510 ms  p99= 1952 ms  max= 1953 ms  mean=  953 ms  errors=0
+  ALL REQUESTS            n= 400  p50= 1160 ms  p95= 1729 ms  p99= 2237 ms  max= 3143 ms  mean= 1161 ms
+  wall clock 3161 ms for 400 concurrent requests, 136.40 MB received, 0 errors
+
+TEST B — 10 concurrent headless Chromium contexts loading https://moment.quez.tech/
+  vinyl loader            n=  10  p50=  449 ms  p95=  501 ms  p99=  501 ms  max=  501 ms  mean=  451 ms
+  first canvas frame      n=  10  p50= 1774 ms  p95= 2114 ms  p99= 2114 ms  max= 2114 ms  mean= 1886 ms
+  errors=0 (console, page, request failures and 4xx/5xx responses)
+
+TEST C — 45 concurrent GET /api/world (one IP, real 60/min per-IP-hash limit)
+  GET /api/world          n=  45  p50=  493 ms  p95= 1184 ms  p99= 1207 ms  max= 1207 ms  mean=  633 ms
+  wall clock 1212 ms for 45 concurrent calls, statuses {"200":45}, 0 errors
+  rate-limit proof: HTTP 429 after 10 extra calls — Retry-After=58s, body code RATE_LIMITED
+
+SUMMARY
+  Test A: PASS — p95 1729 ms < 3000 ms; errors 0 == 0
+  Test B: PASS — all 10 contexts reached the loader (10) and the first frame (10); first-frame p95 2114 ms < 3000 ms; errors 0 == 0
+  Test C: PASS — p95 1184 ms < 3000 ms; errors 0 == 0; exceeding 60 loads/min from one IP answers HTTP 429; the 429 carries a RATE_LIMITED body and a Retry-After header
+OVERALL: PASS (3/3 tests)
+```
+
+How to read it, honestly:
+
+- **What 100 concurrent visitors means here.** 100 parallel `fetch`es per asset from one Node 22
+  process (undici's connection pool), measured wall-clock from a home connection in Florida to
+  Vercel's `iad1` region. It is a real 400-request burst against the production deployment, not a
+  distributed load test from 100 machines — the p50 around 1 s is mostly that uplink, not the
+  server. Re-runs land within about ±15% of these numbers (an earlier run: p95 1904 ms for A,
+  2277 ms for B, 1304 ms for C, `429` after 20 extra calls).
+- **Test B is the number PLAN Q8 cares about** (p95 first frame under 3 s). `vinyl loader` is the
+  SSR frame-0 vinyl record appearing; `first canvas frame` is `window.__MOMENT_DEBUG__` landing,
+  i.e. p5 loaded, the canvas created at 800x1000 and the first `renderFrame` painted. Ten Chromium
+  contexts on one laptop share one uplink and one CPU, so this is a pessimistic client, not an
+  optimistic one. The 1.07 MB `p5.min.js` + 345 KB `Tone.js` are served as immutable files from
+  Vercel's edge; they are the reason the number is ~2 s and not ~400 ms.
+- **Test C proves the limit still bites.** 45 concurrent calls all answer `200` (the limit is 60, not
+  45), then the probe keeps sending in batches until the first `429`, which arrives with
+  `Retry-After: 58` and `{ ok: false, code: 'RATE_LIMITED' }` and no 5xx. The limit is real on
+  production; nothing in the app was loosened to make this test pass.
+
+### Supabase free-tier ceiling
+
+Measured, not estimated (2026-12-28, the two live moments): a stored snapshot is **18.2 KB**
+(`full.webp`, 800x1000, quality 0.94) and its thumbnail is **4.4 KB** (`thumb.webp`, 384x480) —
+**23 KB per moment**. The PNG fallback path costs ~250 KB (`canvas.toDataURL('image/png')` measured
+245–248 KB), so a browser that cannot encode WebP stores ~10x more. A moment row's public JSON
+(including `raw_inputs`) is ~1.5 KB.
+
+| Free-tier limit | What it holds | Real ceiling |
+| --- | --- | --- |
+| **1 GB Storage** | snapshots + thumbnails in the public `snapshots` bucket | **~43,000 moments** while WebP is used; **~4,000** if every browser fell back to PNG (250 KB + 10 KB thumb). The 2,500–5,000 figure in the brief is the PNG-path estimate. |
+| **500 MB database** | `moments`, `reports`, `replay_errors`, `rate_events` | `moments` is ~340,000 rows at 1.5 KB — never the limit. **`rate_events` is.** One row per page load (~100 B with its index): 10,000 loads/day ≈ 1 MB/day ≈ 30 MB/month, and 100,000 loads/day ≈ 300 MB/month. Without pruning the free DB fills in months, not years. |
+| **5 GB egress / month** | Storage reads + DB responses | A `/board` view fetches 24 thumbnails (106 KB) plus a 24-record page (36 KB) ≈ **145 KB** → **~34,000 board views/month**. An `/m/[id]` view is ~20 KB → ~250,000. Egress is the first ceiling a site with real traffic hits, long before storage. |
+| **Inactivity pause** | free projects pause after a week without activity | The nightly job reads `/api/moments` every day, so the project stays awake as a side effect; `workflow_dispatch` is the recovery path if a schedule ever lapses. |
+
+Vercel's side, for comparison: the hobby allowance (100 GB fast data transfer/month at the time of
+writing) covers ~70,000 first visits at 1.4 MB of vendor JS each, and `/vendor/*` is immutable and
+cached, so repeat visits are nearly free.
+
+**Recommendations, in the order they will matter:**
+
+1. **Prune `rate_events` on a schedule** — `delete from rate_events where created_at < now() -
+   interval '1 day'` once a night (a `pg_cron` job, or one step in the nightly workflow) turns the
+   only table that grows unbounded into a 24-hour window. The `(ip_hash, action, created_at)` index
+   keeps the check cheap, and nothing reads a row older than the longest window (5 posts/hour).
+2. **Keep the WebP path** — it is 11x smaller than PNG and it is the default on every current
+   browser; the PNG fallback exists only so a canvas without `toBlob('image/webp')` still posts.
+3. **Upgrade when**: Storage passes ~700 MB (~30,000 moments), egress passes ~4 GB/month (~25,000
+   board views), or the DB passes ~400 MB from `rate_events` before pruning. Supabase Pro ($25/mo)
+   raises the DB to 8 GB and Storage to 100 GB; the cheaper fix for the traffic path alone is to
+   move the two objects per moment to a Cloudflare R2 / Vercel Blob bucket behind a custom domain —
+   they are write-once, read-many, and `moments.snapshot_path` already keeps the path separate from
+   the URL builder in `src/lib/moment-record.ts`.
+
+### v1.1 roadmap (the cut list)
+
+Everything cut from v1 sits on the same stored record and needs no migration: shared presence and
+the live visitor count (a `presence` table + a poll endpoint), per-city reverb, pointer motion,
+hesitation, repeat-visit tracking, browser language, theme, the WebGL shader layer, and the video
+clip. Two operational follow-ups belong with them: scheduled `rate_events` pruning (above) and a
+`replay_errors` review loop, since the fallback path already files structured rows there.
 
 ## Pins
 
@@ -452,12 +685,14 @@ provoke. It measures the things a screenshot cannot: the world-vs-world canvas d
 the message-edit repaint, and the replay-vs-snapshot pixel difference (0.27%). `workers: 1` is not
 a speed compromise — the suite posts to one Supabase project and one per-IP budget.
 
-## Not in this milestone
+## Not in v1
 
-- The nightly replay job, the load test and the Vercel deploy — M5.
 - Presence, per-city reverb, pointer motion, hesitation, repeat-visit tracking, browser language,
-  theme, the WebGL shader layer, the video clip and accounts — the v1.1 cut list.
-- Rate-event pruning (rows stay until a nightly delete exists).
+  theme, the WebGL shader layer, the video clip and accounts — the v1.1 cut list (see the roadmap
+  above; all of it rides on the same stored record).
+- Rate-event pruning: `rate_events` rows are never deleted in v1, which is the first free-tier
+  ceiling in the analysis above — a nightly delete is the first v1.1 job.
+- A `replay_errors` review loop: the fallback path files structured rows and nothing reads them yet.
 
 ## Third-party
 
