@@ -44,6 +44,10 @@ export interface ExplanationEditorProps {
   weatherFallback?: boolean;
   /** Draft only: whether the below-the-field controls have been revealed (they fade in last). */
   revealed?: boolean;
+  /** Summary only: `/` keeps the heading visually hidden; `/m/[id]` shows it as a section title. */
+  summaryHeading?: 'hidden' | 'visible';
+  /** Summary only: lead line under the heading (e.g. `Recorded when this moment was posted.`). */
+  lead?: string;
 }
 
 function WorldRow({ row, chip }: { row: ExplanationRow; chip?: string }) {
@@ -76,6 +80,8 @@ export function ExplanationEditor({
   badges,
   weatherFallback = false,
   revealed = true,
+  summaryHeading = 'hidden',
+  lead,
 }: ExplanationEditorProps) {
   const rows = explanations ?? [];
   const byKey = new Map(rows.map((row) => [row.key, row]));
@@ -85,9 +91,13 @@ export function ExplanationEditor({
   if (mode === 'summary') {
     return (
       <section className="summary-section" aria-labelledby="what-shaped-heading">
-        <h2 className="visually-hidden" id="what-shaped-heading">
+        <h2
+          className={summaryHeading === 'visible' ? 'section-title' : 'visually-hidden'}
+          id="what-shaped-heading"
+        >
           What shaped this moment
         </h2>
+        {lead ? <p className="world-lead">{lead}</p> : null}
         <dl className="erow-list">
           {rows.map((row) => (
             <div className="erow erow--summary" key={row.key} data-key={row.key}>

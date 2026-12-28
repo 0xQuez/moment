@@ -13,7 +13,8 @@
     "sync-vendor": "node scripts/sync-vendor.mjs",
     "test:determinism": "node --test tests/determinism.test.mjs",
     "test:unit": "node --test tests/*.test.mjs",
-    "verify": "npm run test:unit && npm run build"
+    "test:e2e": "playwright test",
+    "verify": "npm run test:unit && npm run build && npm run test:e2e"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.121.0",
@@ -24,6 +25,7 @@
     "tone": "15.1.22"
   },
   "devDependencies": {
+    "@playwright/test": "1.63.0",
     "@types/node": "22.20.8",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",

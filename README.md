@@ -5,13 +5,16 @@ who they are, where they are, and what is happening around them right now. The b
 [`SPEC.md`](./SPEC.md); the locked decisions are [`PLAN.md`](./PLAN.md); the rules for changing
 this repo are [`AGENTS.md`](./AGENTS.md).
 
-Status: **scaffold + pure engine + server API + the `/` experience**. `src/engine/` is complete
-for generator `v1.0.0` and covered by the determinism suite; the `/api/*` routes, Open-Meteo
-weather, geo resolution, Supabase persistence + Storage uploads and the abuse/privacy controls
-are in; `/` runs the frame-zero vinyl loader, the p5 artwork, the synthesized Tone.js score, the
-inline ten-row editor, the `?clock=` test, posting/freeze/ownership stamp and the revisit strip,
-covered by unit tests and two scripted headless-Chromium checks (desktop + mobile). `/board` and
-`/m/[id]` land with M4b.
+Status: **v1 feature-complete on `main` (engine + API + `/` + `/board` + `/m/[id]` + a passing
+Playwright suite)**. `src/engine/` is complete for generator `v1.0.0` and covered by the
+determinism suite; the `/api/*` routes, Open-Meteo weather, geo resolution, Supabase persistence +
+Storage uploads and the abuse/privacy controls are in; `/` runs the frame-zero vinyl loader, the
+p5 artwork, the synthesized Tone.js score, the inline ten-row editor, the `?clock=` test,
+posting/freeze/ownership stamp and the revisit strip; `/board` and `/m/[id]` replay posted moments
+live from their frozen records with a snapshot compatibility gate, a bulletproof fallback to the
+saved image and client error reporting; `npm run verify` runs the unit + determinism suites, the
+production build and a Desktop + Mobile Playwright suite against the built server. Deploy, the
+nightly replay job and the load test are M5.
 
 ## What is here
 
@@ -31,12 +34,17 @@ covered by unit tests and two scripted headless-Chromium checks (desktop + mobil
 | `src/lib/supabase-server.ts` | Server-only service_role Supabase client (never imported by client components). |
 | `src/lib/rhythm.ts` | Typing-rhythm capture for the message box: last 140 intervals, backspaces, trimmed code points, restart rules, `RhythmRecorder`. |
 | `src/lib/snapshot.ts` | 4:5 snapshot (800x1000) + thumbnail (384x480) data-URL capture from the pure renderer, `snapshot_t` to 3 decimals. |
+| `src/lib/snapshot-gate.ts` | The replay compatibility gate: `SNAPSHOT_DIFF_THRESHOLD` (0.02), `meanAbsDiffNormalized()`, `compareWithStoredSnapshot()` (rendered frame vs the saved snapshot). |
+| `src/lib/use-muted.ts` | `useMutedPreference()` hook shared by `/board` and `/m/[id]` (same `moment_muted` key `/` uses). |
 | `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle) + the p5 i18n fetch guard. |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
 | `src/audio/cathedral.js` | The synthesized score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. |
-| `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`. |
+| `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`, `ReplayPlayer` (+ its error boundary), `ReportButton`, `SiteHeader`, `MomentDetail`, `MomentLoadError`. |
 | `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
+| `src/app/board/page.tsx` | `/board`: 24-per-page gallery from `/api/moments`, `Load more`, one live player at a time, Report. |
+| `src/app/m/[id]/page.tsx` | `/m/[id]`: the frozen record read server-side (`notFound()` when missing/hidden), the ten stored explanation rows computed with the moment's own generator version. |
+| `src/app/not-found.tsx` | 404: `This moment isn’t available.` + `Back to board`. |
 | `src/app/globals.css` | Base styles; token values mirror `docs/design-tokens.json` (asserted by `tests/ui.test.mjs`). |
 | `src/app/api/*` | `world`, `moments` (GET/POST), `moments/[id]`, `moments/[id]/report`, `errors`. |
 | `public/vendor/` | Byte-identical `p5.min.js` + `Tone.js` plus their licence files. |
@@ -45,7 +53,11 @@ covered by unit tests and two scripted headless-Chromium checks (desktop + mobil
 | `tests/determinism.test.mjs` | Purity, golden hash vectors, ten-input sensitivity, rare traits, day/night, renderer, pins. |
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
+| `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
 | `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
+| `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (10 tests per project): `/` first paint, two worlds, message edit, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
+| `tests/e2e/{db,helpers}.ts`, `global-{setup,teardown}.ts` | E2E bookkeeping: clear the local rate-limit budget, delete the run's synthetic moments, probes, canvas sampling, pixel diff. |
+| `playwright.config.ts` | Two projects (1280x800, 390x844), `next start` on :3100, workers 1. |
 | `docs/design-spec.md` | The visual/UI spec the engine implements (sections 2, 3, 5). |
 | `docs/research-pins.md` | Library pins, Open-Meteo contract, Vercel geo headers, slur filter. |
 
@@ -57,8 +69,19 @@ npm run sync-vendor      # re-copy p5/Tone from node_modules, verify sha256, rew
 npm run test:determinism # the engine suite: purity + golden hashes + sensitivity + renderer
 npm run test:unit        # every tests/*.test.mjs
 npm run build            # next build (turbopack + TypeScript)
-npm run verify           # test:unit && build — the gate for any engine change
+npm run test:e2e         # Playwright desktop (1280x800) + mobile (390x844) against the built app
+npm run verify           # test:unit && build && test:e2e — the gate for any change
+npm run dev              # dev server on :3000
 ```
+
+`npm run test:e2e` boots the production build itself (`next start` on **:3100**, so a dev server
+left on :3000 can never be tested by accident), needs `.env.local` (Supabase + `IP_HASH_SALT`) and
+a Chromium binary (`npx playwright install chromium` once per machine). It writes to the real
+Supabase project on purpose — that is how persistence, Storage and the API are proven — and
+`tests/e2e/global-teardown.ts` deletes every moment it posted (message prefixed `e2e-smoke`)
+together with its Storage objects, reports and replay-error rows. `global-setup.ts` clears
+`rate_events` first, because the per-IP posting limit (5/hour) would otherwise make a second
+`npm run verify` inside an hour fail on itself.
 
 `npm run test:determinism` prints the golden `seed` and `paletteHash` for the three fixtures in
 `tests/fixtures.mjs` on every run.
@@ -72,6 +95,7 @@ npm run verify           # test:unit && build — the gate for any engine change
 | `p5` | `2.4.0` | Recommended in `docs/research-pins.md`: 9 of 11 hashable 2D blocks render pixel-identically to 1.11.13, v2 ships its own types, and 1.x is unmaintained upstream. |
 | `tone` | `15.1.22` | Latest stable; `next` (15.5.90) is an unreleased preview. |
 | `@supabase/supabase-js` | `2.121.0` | Server-side writes only (service role). |
+| `@playwright/test` | `1.63.0` | The E2E gate; dev-only, never shipped to the browser. Chromium 1243. |
 | `typescript` | `5.9.3` | Last 5.x — the TypeScript Next 16 is tested against (7.x is the new native port). |
 | `@types/node` | `22.20.8` | Matches the Node 22 runtime. |
 
@@ -359,14 +383,80 @@ fetches `./<navigator.language>.json` and then a translation JSON from its jsDel
 evaluation. `src/lib/vendor-client.ts` seeds `localStorage["<language>-<p5 version>"]` with `{}`
 right before injecting `/vendor/p5.min.js`, which makes p5 take its built-in English messages and
 skip both fetches; `tests/ui.test.mjs` pins that key to `docs/vendor-pins.json` and the browser
-check asserts every non-Storage request stays on our origin. `prefetch={false}` on the `/board`
-and `/m/[id]` links keeps Next from requesting routes that M4b has not added yet. The one console
-*message* left is Tone's own notice that its `AudioContext` was created before a gesture.
+check asserts every non-Storage request stays on our origin. `prefetch={false}` on the `/m/[id]`
+links is deliberate: that route is `force-dynamic` and reads the record store, so a prefetch would
+be an extra database read for every card on `/board` and every thumbnail in `Your moments`. The one
+console *message* left is Tone's own notice that its `AudioContext` was created before a gesture.
+
+## Board, single moment and replay — design choices and trade-offs
+
+**Replay reads only the frozen record.** `ReplayPlayer` takes the posted `moment` and calls
+`getGenerator(moment.generator_version).buildRecipe(moment.raw_inputs)`. It never asks for weather,
+geo headers or the clock, so a moment replayed in another city, season or year renders and sounds
+exactly as it did when it was posted — and a stored moment keeps rendering with the generator that
+made it even after a newer version ships.
+
+**The stored image is always on screen; the live canvas is an overlay.** The `<img>` is the default
+view on `/board` and `/m/[id]`, and the live canvas mounts on top of it. A failure of any kind —
+unknown generator version, seed/palette mismatch, a rejected gate, a thrown error inside p5, a
+render error caught by the React error boundary — simply unmounts the canvas, so the saved image
+is still there without a size change: no blank frame, no crash, no swapped-in other moment.
+
+**Live replay is gated on the saved snapshot, not on trust.** Before the canvas may appear,
+`src/lib/snapshot-gate.ts` renders the stored frame offscreen at `raw_inputs.snapshot_t` (800x1000,
+the snapshot size), loads the saved snapshot in the browser (the public `snapshots` bucket answers
+`access-control-allow-origin: *`), draws it into the same size buffer and compares RGB channels.
+More than **2%** mean absolute difference — or a seed/palette hash that disagrees with the record —
+refuses the replay, keeps the snapshot, shows `Live replay unavailable. Showing the saved
+snapshot.` and posts `{ moment_id, generator_version, browser, error_text }` to `POST /api/errors`
+(202). The stored copy is lossy WebP (quality 0.94), so the measured difference is small but never
+zero: **0.27%**, twelve times under the gate.
+
+**The audio starts from the tap itself.** The tap on `Play` is the autoplay gesture: once the gate
+passes, the score controller is built, fed the stored recipe and started, then the canvas begins
+advancing from `snapshot_t` so the live replay visibly continues the frame the snapshot froze. Tone
+is warmed on mount (`VendorScripts`), so the bundle is in memory before the tap; the reuse of the
+`/` controller keeps every lever identical (mute preference, 160 ms slews, reverb tail from the
+stored recipe). One controller exists at a time: a second tap on the board stops the first player,
+playing pauses when the report dialog opens, when the card scrolls fully out of view and when the
+page is left. A refused autoplay never kills the art — the banner offers `Try sound again`.
+
+**Two QA hooks, both query-string only.** `?verifySnapshot=1` paints the stored frame immediately,
+builds no audio and publishes `window.__MOMENT_REPLAY_READY__ = { id, seed, paletteHash, snapshot_t,
+mode }` so the E2E suite and the nightly job can diff the canvas against the saved image;
+`?forceReplayError=1` runs the failure path on load so the fallback notice, the kept snapshot and
+the 202 error report are covered by a real test instead of a mock. Neither changes a posted record.
+
+**The board keeps one live graph and shows no autoplay.** `GET /api/moments` pages 24 newest-first;
+`Load more` appends while `next_cursor` is present. Tapping a thumbnail turns that card into the
+live player (the thumbnail is a native button with a `Play` / `Stop replay` caption, accessible name
+`Play {stamp}` / `Stop replay of {stamp}`), reports nothing, and never navigates — `View moment`
+stays a sibling link. Cards that fail their report keep their slot; the report flow itself is the
+native `<dialog>` from the design spec (focus on `Cancel`, Escape closes while idle, dismissal
+blocked for the 10 s a send may take, and no confirmation until the server answers — the trigger
+becomes `Reported`, or `Hidden after review` when 3 reports auto-hide the moment and the caller
+drops the card or swaps the detail page to its unavailable state).
+
+**`/m/[id]` computes the summary on the server, from the record.** The page reads the row, returns
+`notFound()` for a malformed id, a missing row or a hidden one, and builds the ten explanation rows
+with `getGenerator(moment.generator_version).buildRecipe(moment.raw_inputs)` *on the server* — so
+the explanation survives even when the live replay cannot start, and never depends on the viewer's
+clock, weather or location. The client only renders it.
+
+**The E2E suite runs against the built app and its own storage side effects.** `npm run verify` is
+`test:unit && build && test:e2e`; Playwright boots `next start` on :3100 and runs ten serial tests
+in each of two projects (desktop 1280x800, mobile 390x844), so every assertion is made twice. It
+records every request and fails on any host other than our origin and the snapshot bucket (the CDN
+list is named explicitly), fails on console/page errors, and fails on a 4xx/5xx it did not
+provoke. It measures the things a screenshot cannot: the world-vs-world canvas difference (36%),
+the message-edit repaint, and the replay-vs-snapshot pixel difference (0.27%). `workers: 1` is not
+a speed compromise — the suite posts to one Supabase project and one per-IP budget.
 
 ## Not in this milestone
 
-- `/board` and `/m/[id]` (live replay, snapshot compatibility gate, report dialog) — M4b.
-- The nightly replay check, the load test, presence and the rest of the v1.1 cut list.
+- The nightly replay job, the load test and the Vercel deploy — M5.
+- Presence, per-city reverb, pointer motion, hesitation, repeat-visit tracking, browser language,
+  theme, the WebGL shader layer, the video clip and accounts — the v1.1 cut list.
 - Rate-event pruning (rows stay until a nightly delete exists).
 
 ## Third-party

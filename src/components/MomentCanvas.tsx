@@ -37,6 +37,11 @@ export interface MomentCanvasProps {
   recipe: Recipe | null;
   paused?: boolean;
   fixedTimeSeconds?: number | null;
+  /**
+   * Live mode only: the visual time to start advancing from. Replay starts at the stored
+   * `snapshot_t` so a live replay continues from the frame the snapshot was captured at.
+   */
+  startTimeSeconds?: number | null;
   onFirstFrame?: () => void;
   onError?: (message: string) => void;
   debug?: boolean;
@@ -57,13 +62,23 @@ interface EngineState {
 }
 
 export const MomentCanvas = forwardRef<MomentCanvasHandle, MomentCanvasProps>(function MomentCanvas(
-  { recipe, paused = false, fixedTimeSeconds = null, onFirstFrame, onError, debug = true, label = 'Your moment' },
+  {
+    recipe,
+    paused = false,
+    fixedTimeSeconds = null,
+    startTimeSeconds = null,
+    onFirstFrame,
+    onError,
+    debug = true,
+    label = 'Your moment',
+  },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const recipeRef = useRef<Recipe | null>(recipe);
   const pausedRef = useRef<boolean>(paused);
   const fixedRef = useRef<number | null>(fixedTimeSeconds);
+  const startRef = useRef<number | null>(startTimeSeconds);
   const engineRef = useRef<EngineState | null>(null);
   const markDirtyRef = useRef<() => void>(() => {});
   const onFirstFrameRef = useRef(onFirstFrame);
@@ -89,6 +104,10 @@ export const MomentCanvas = forwardRef<MomentCanvasHandle, MomentCanvasProps>(fu
     fixedRef.current = fixedTimeSeconds;
     markDirtyRef.current();
   }, [fixedTimeSeconds]);
+
+  useLayoutEffect(() => {
+    startRef.current = startTimeSeconds;
+  }, [startTimeSeconds]);
 
   useEffect(() => {
     if (!hasRecipe) return;
@@ -185,7 +204,7 @@ export const MomentCanvas = forwardRef<MomentCanvasHandle, MomentCanvasProps>(fu
             const created: EngineState = {
               p,
               disposed: false,
-              tMs: 0,
+              tMs: Math.max(0, Math.round((startRef.current ?? 0) * 1000)),
               lastNow: null,
               lastT: 0,
               dirty: true,
