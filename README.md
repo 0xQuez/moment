@@ -264,8 +264,9 @@ How to read it, honestly:
   process (undici's connection pool), measured wall-clock from a home connection in Florida to
   Vercel's `iad1` region. It is a real 400-request burst against the production deployment, not a
   distributed load test from 100 machines — the p50 around 1 s is mostly that uplink, not the
-  server. Re-runs land within about ±15% of these numbers (an earlier run: p95 1904 ms for A,
-  2277 ms for B, 1304 ms for C, `429` after 20 extra calls).
+  server. Three runs on the same deployment: A p95 1904 / 1729 / 2190 ms, B 2277 / 2114 / 2115 ms,
+  C 1304 / 1184 / 1535 ms — the block above is the second one (`23:03:45Z`), all three passed every
+  gate and tripped the `429` after 10–20 extra calls.
 - **Test B is the number PLAN Q8 cares about** (p95 first frame under 3 s). `vinyl loader` is the
   SSR frame-0 vinyl record appearing; `first canvas frame` is `window.__MOMENT_DEBUG__` landing,
   i.e. p5 loaded, the canvas created at 800x1000 and the first `renderFrame` painted. Ten Chromium
@@ -303,7 +304,9 @@ cached, so repeat visits are nearly free.
    only table that grows unbounded into a 24-hour window. The `(ip_hash, action, created_at)` index
    keeps the check cheap, and nothing reads a row older than the longest window (5 posts/hour).
 2. **Keep the WebP path** — it is 11x smaller than PNG and it is the default on every current
-   browser; the PNG fallback exists only so a canvas without `toBlob('image/webp')` still posts.
+   browser; the PNG fallback exists only so a canvas that cannot encode WebP (`toDataURL('image/webp')`
+   hands back a PNG) still posts, and a WebP over the 4 MB cap is re-encoded at a lower quality
+   before that fallback is taken.
 3. **Upgrade when**: Storage passes ~700 MB (~30,000 moments), egress passes ~4 GB/month (~25,000
    board views), or the DB passes ~400 MB from `rate_events` before pruning. Supabase Pro ($25/mo)
    raises the DB to 8 GB and Storage to 100 GB; the cheaper fix for the traffic path alone is to
