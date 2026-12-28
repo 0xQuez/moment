@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "scripts/sync-vendor.mjs",
+  "note": "Browser bundles are copied byte-for-byte from node_modules. Never hand-edit a vendor file and never load a library from a URL.",
+  "libraries": {
+    "p5": {
+      "package": "p5",
+      "version": "2.4.0",
+      "license": "LGPL-2.1",
+      "licenseFile": "public/vendor/p5.LICENSE.txt",
+      "source": "node_modules/p5/lib/p5.min.js",
+      "vendor": "public/vendor/p5.min.js",
+      "sha256": "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2",
+      "bytes": 1066050,
+      "browserGlobal": "p5",
+      "appScriptTag": "<script src=\"/vendor/p5.min.js\">"
+    },
+    "tone": {
+      "package": "tone",
+      "version": "15.1.22",
+      "license": "MIT",
+      "licenseFile": "public/vendor/Tone.LICENSE.md",
+      "source": "node_modules/tone/build/Tone.js",
+      "vendor": "public/vendor/Tone.js",
+      "sha256": "e290952fa43d9a7a780182a83c6fccf44d79cb7ae2cba102ef1f2b9d98124e22",
+      "bytes": 345500,
+      "browserGlobal": "Tone",
+      "appScriptTag": "<script src=\"/vendor/Tone.js\">"
+    }
+  }
+}
