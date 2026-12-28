@@ -5,11 +5,13 @@ who they are, where they are, and what is happening around them right now. The b
 [`SPEC.md`](./SPEC.md); the locked decisions are [`PLAN.md`](./PLAN.md); the rules for changing
 this repo are [`AGENTS.md`](./AGENTS.md).
 
-Status: **scaffold + pure engine + server API**. `src/engine/` is complete for generator `v1.0.0`
-and covered by the determinism suite; the `/api/*` routes, Open-Meteo weather, geo resolution,
-Supabase persistence + Storage uploads and the abuse/privacy controls are in and covered by unit +
-live smoke checks. The `/` experience, audio graph, editor, `/board` and `/m/[id]` land next
-(M2+M3, M4b).
+Status: **scaffold + pure engine + server API + the `/` experience**. `src/engine/` is complete
+for generator `v1.0.0` and covered by the determinism suite; the `/api/*` routes, Open-Meteo
+weather, geo resolution, Supabase persistence + Storage uploads and the abuse/privacy controls
+are in; `/` runs the frame-zero vinyl loader, the p5 artwork, the synthesized Tone.js score, the
+inline ten-row editor, the `?clock=` test, posting/freeze/ownership stamp and the revisit strip,
+covered by unit tests and two scripted headless-Chromium checks (desktop + mobile). `/board` and
+`/m/[id]` land with M4b.
 
 ## What is here
 
@@ -27,12 +29,23 @@ live smoke checks. The `/` experience, audio graph, editor, `/board` and `/m/[id
 | `src/lib/images.ts` | Snapshot + thumbnail data-URL validation (PNG/WebP magic bytes, size caps). |
 | `src/lib/clock.ts` | Timezone wall clock, 12-hour labels, `Moment #1,284, Dania Beach, 2:36 AM`. |
 | `src/lib/supabase-server.ts` | Server-only service_role Supabase client (never imported by client components). |
+| `src/lib/rhythm.ts` | Typing-rhythm capture for the message box: last 140 intervals, backspaces, trimmed code points, restart rules, `RhythmRecorder`. |
+| `src/lib/snapshot.ts` | 4:5 snapshot (800x1000) + thumbnail (384x480) data-URL capture from the pure renderer, `snapshot_t` to 3 decimals. |
+| `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle) + the p5 i18n fetch guard. |
+| `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
+| `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
+| `src/audio/cathedral.js` | The synthesized score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. |
+| `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`. |
+| `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
+| `src/app/globals.css` | Base styles; token values mirror `docs/design-tokens.json` (asserted by `tests/ui.test.mjs`). |
 | `src/app/api/*` | `world`, `moments` (GET/POST), `moments/[id]`, `moments/[id]/report`, `errors`. |
 | `public/vendor/` | Byte-identical `p5.min.js` + `Tone.js` plus their licence files. |
 | `scripts/sync-vendor.mjs` | Copies the bundles out of `node_modules`, asserts SHA-256, writes `docs/vendor-pins.json`. |
 | `scripts/sync-engine-tokens.mjs` | Regenerates `src/engine/tokens-v1.js` from `docs/design-tokens.json`. |
 | `tests/determinism.test.mjs` | Purity, golden hash vectors, ten-input sensitivity, rare traits, day/night, renderer, pins. |
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
+| `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
+| `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
 | `docs/design-spec.md` | The visual/UI spec the engine implements (sections 2, 3, 5). |
 | `docs/research-pins.md` | Library pins, Open-Meteo contract, Vercel geo headers, slur filter. |
 
@@ -271,14 +284,90 @@ of the previous page, so new posts never shift a page and a cursor is just a num
 Postgres identity column, so numbers are unique and monotonic but not gap-free (deleted rows leave
 gaps).
 
+## The `/` experience — design choices and trade-offs
+
+**Frame 0 is server-rendered and the textarea is uncontrolled.** The wordmark, `Board` link, mute
+toggle, the 4:5 matte frame with the inline-SVG vinyl record (grooves, cut arcs, label stripe,
+four-square catalog mark, spindle) and the native `<textarea>` are in the SSR HTML, so they exist
+before p5, Tone or `/api/world` have finished anything. React never writes the textarea's `value`:
+a mount effect adopts whatever was typed before hydration (message scale only — no invented key
+timings), so undo history, selection and IME composition survive the reveal.
+
+**The reveal is three timed stages, not a CSS animation.** At ready (world + first painted frame):
+stage 1 puts the canvas at .45 opacity over 280 ms, stage 2 takes it to 1 while the record scales
+to .87 and fades over 680 ms, stage 3 unmounts the loader, starts visual time from `t = 0` and
+fades the controls in over 640 ms. The stage timers live in refs so the re-renders they trigger
+cannot cancel them; `data-stage` on the frame is the single source of truth for CSS and checks.
+Reduced motion skips stages 1–2, stops the record and starts the art paused at its first frame
+with a `Resume motion` control (pause/resume never jump visual time).
+
+**A snapshot is re-rendered, never read back from the live canvas.** `captureAtCurrentTime()`
+takes the painted `t` (whole milliseconds, so `snapshot_t` is a 3-decimal value), then renders
+`renderFrame` again into an offscreen **800x1000** canvas and encodes WebP (quality 0.94, PNG
+fallback) plus a 384x480 thumbnail. The live canvas uses the same 800x1000 buffer and paints
+`Math.round(tMs) / 1000`, so the device pixel ratio, the reveal CSS and the page around the frame
+cannot leak into the image and a replay at `snapshot_t` is pixel-identical. 800x1000 is 4:5 and
+well under the 1600 px cap; it is also the only capture size, so the nightly comparison never has
+to match sizes. p5 2.x writes inline pixel sizes onto its canvas, so the frame owns the display
+size with `!important` on the canvas rule.
+
+**Typing rhythm comes only from committed text changes in the same box** (PLAN Q13). An input
+event during IME composition is ignored; the event after `compositionend` is the committed change.
+Clearing the draft (or leaving only whitespace) returns the rhythm to neutral; deleting counts as
+a backspace for every `delete*` input type (including mobile `deleteContentBackward`); the first
+change after refocusing or a whole-draft replacement starts a new capture, and the previous rhythm
+stays visible until that change arrives; pauses are only measured when the next change lands.
+
+**The clock test is a preview, never a public stamp.** `?clock=` (present, empty or invalid) opens
+the range control with the captured hour or the parsed value; scrubbing rewrites only the hour,
+its 24-hour label, the derived `local_midnight` flag and the recipe (plus `history.replaceState`,
+other query params untouched) — no `/api/world` refetch, no focus shift. `24.0` reads
+`24:00 local` and renders hour 0. Posting is unavailable while the preview is on and the draft
+survives both entry and exit.
+
+**The score is a fixed graph whose levers all come from `recipe.audio`.** Detuned drone (three
+oscillators ±cents) through a slow `Tone.AutoFilter` lowpass; four pad layers × three voices
+(root/tritone-ish/top spread by `chordWidth`, layer count from `padLayers`) through a lowpass and
+two breathing gains; pink noise through three bandpass formants for the choir; one `Tone.Reverb`
+whose impulse response is generated locally (decay from `reverbDecaySec`, wet from `reverbWet`);
+full-moon shimmer, local-midnight deep fifth and the thunderstorm rumble (sine-squared swell per
+8 s cycle) as enable-ramped accents. Night moves every pitch toward `2/3` and slows the swell pace
+toward `1.3×` via `nightPitchMultiplier` / `tempoMultiplier`; the typing pulse LFO
+(`pulseBpm / 60`, ±1.2 dB on the pad bus) deliberately carries no night multiplier.
+
+- **Tone.js semantics that shaped the graph:** connecting a signal *into* a Tone Param makes it a
+  pass-through (Tone zeroes its intrinsic value and marks Signals `overridden`, and ramping an
+  overridden Signal throws `Value must be within [0, 0]`). Every LFO therefore carries the
+  absolute gain range (e.g. 0.852..1.148 for ±1.2 dB), nothing writes to a modulated `.gain`, and
+  the drone cutoff is an `AutoFilter` rather than an LFO wired into a `Filter.frequency`.
+- **Live updates never click:** continuous parameters slew over 160 ms; `Tone.Reverb` regenerates
+  its impulse response whenever `decay` changes, so the new tail is rendered 400 ms after typing
+  settles (and only when the value moved by ≥ 0.3 s).
+- **No "enable sound" dialog:** passive `pointerdown` + `keydown` listeners (installed with the
+  shell, not with visual readiness) call `Tone.start()` inside the first trusted gesture — typing
+  in the message box counts. The listeners stay bound until a start succeeds, so a blocked or
+  late start retries on the next gesture. Mute ramps the master gain out/in over 160 ms, persists
+  as `moment_muted` in localStorage, and keeps the graph running so unmute is instant; the unmute
+  click itself is the gesture that starts a still-idle graph. Audio failure never blocks the art.
+- **Diagnostics:** `window.__MOMENT_DEBUG__` carries `{ seed, paletteHash, generatorVersion,
+  tSeconds }` from the canvas, and `window.__MOMENT_AUDIO__` exposes the controller's state plus
+  `getLevel()` (RMS of the last 256 post-limiter samples), which is how the headless checks prove
+  the score is audible and mute silences it.
+
+**Zero third-party requests, including the one p5 makes on its own.** p5 2.x's i18n bootstrap
+fetches `./<navigator.language>.json` and then a translation JSON from its jsDelivr path at bundle
+evaluation. `src/lib/vendor-client.ts` seeds `localStorage["<language>-<p5 version>"]` with `{}`
+right before injecting `/vendor/p5.min.js`, which makes p5 take its built-in English messages and
+skip both fetches; `tests/ui.test.mjs` pins that key to `docs/vendor-pins.json` and the browser
+check asserts every non-Storage request stays on our origin. `prefetch={false}` on the `/board`
+and `/m/[id]` links keeps Next from requesting routes that M4b has not added yet. The one console
+*message* left is Tone's own notice that its `AudioContext` was created before a gesture.
+
 ## Not in this milestone
 
-- The `/` experience, vinyl loader, message field, editor, posting UI, `/board`, `/m/[id]` (M2+M3, M4b).
-- The Tone.js score itself — `recipe.audio` carries every parameter it needs (`baseFreq`,
-  `nightPitchMultiplier`, `tempoMultiplier`, `chordWidth`, `padLayers`, `reverbDecaySec`,
-  `reverbWet`, `pulseBpm`, `rareEffects`) and `Tone.Reverb` is the single reverb (see
-  `docs/research-pins.md` §1.3).
-- Rate-event pruning, the nightly replay check, the load test, presence (v1.1 cut list).
+- `/board` and `/m/[id]` (live replay, snapshot compatibility gate, report dialog) — M4b.
+- The nightly replay check, the load test, presence and the rest of the v1.1 cut list.
+- Rate-event pruning (rows stay until a nightly delete exists).
 
 ## Third-party
 
