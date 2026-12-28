@@ -1066,3 +1066,59 @@ test('pins: no CDN, font or remote script anywhere in app source', () => {
   const layout = readFileSync(join(ROOT, 'src/app/layout.tsx'), 'utf8');
   assert.equal(/https?:\/\//.test(layout), false, 'layout.tsx must not reference any remote URL');
 });
+
+// ---------- 12. the v1.0.0 freeze: gen-v1.js is immutable after the first live post ----------
+//
+// `docs/gen-v1-freeze.sha256` records the bytes of the frozen render path (gen-v1.js plus the
+// three modules it imports) once the first moment was posted on https://moment.quez.tech. Any
+// edit to one of those files — a tint, a reverb tail, a rare-trait threshold — repaints art that
+// visitors already own, so it fails here instead. A fix ships as a new patch file
+// (`src/engine/gen-v1.0.1.js`) registered in `src/engine/registry.js`; the manifest is never
+// edited, and old moments keep rendering with `v1.0.0`.
+
+test('freeze: the v1.0.0 engine files still hash to docs/gen-v1-freeze.sha256', () => {
+  const manifestPath = join(ROOT, 'docs/gen-v1-freeze.sha256');
+  assert.equal(
+    existsSync(manifestPath),
+    true,
+    'docs/gen-v1-freeze.sha256 is missing — the freeze manifest is what proves old moments still render',
+  );
+
+  const entries = readFileSync(manifestPath, 'utf8')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'))
+    .map((line) => {
+      const match = /^([0-9a-f]{64})\s+\*?(\S.*)$/.exec(line);
+      assert.ok(match, `malformed line in docs/gen-v1-freeze.sha256: ${line}`);
+      return { hash: match[1], path: match[2] };
+    });
+
+  // gen-v1.js and prng.js are the two files the freeze exists for; the manifest must name them.
+  for (const required of ['src/engine/gen-v1.js', 'src/engine/prng.js']) {
+    assert.ok(
+      entries.some((entry) => entry.path === required),
+      `${required} must be listed in docs/gen-v1-freeze.sha256`,
+    );
+  }
+
+  for (const entry of entries) {
+    const absolute = join(ROOT, entry.path);
+    assert.equal(existsSync(absolute), true, `${entry.path} is listed in the freeze manifest but missing`);
+    const actual = createHash('sha256').update(readFileSync(absolute)).digest('hex');
+    assert.equal(
+      actual,
+      entry.hash,
+      `${entry.path} changed after the v1.0.0 freeze. Posted moments replay with these bytes, so ` +
+        'a fix ships as a new patch file (src/engine/gen-v1.0.1.js registered in registry.js); ' +
+        'do not edit docs/gen-v1-freeze.sha256',
+    );
+  }
+
+  // A patch file may be added later, but it must never overwrite a frozen file: the registered
+  // generator for v1.0.0 stays the module the manifest hashes.
+  const registry = readFileSync(join(ROOT, 'src/engine/registry.js'), 'utf8');
+  assert.match(registry, /gen-v1\.js/, 'registry.js must still register gen-v1.js as the v1.0.0 generator');
+  assert.equal(LATEST_GENERATOR_VERSION, 'v1.0.0', 'v1.0.0 is the only frozen version until a patch file ships');
+  assert.equal(GENERATOR_VERSION, 'v1.0.0', 'gen-v1.js must still declare GENERATOR_VERSION = v1.0.0');
+});

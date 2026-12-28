@@ -17,3 +17,6 @@ playwright-report/
 # os / editor
 .DS_Store
 *.log
+.vercel
+.env*
+!.env.example

@@ -1,0 +1,43 @@
+name: nightly-replay
+
+# Moment — nightly replay check (PLAN.md: "nightly job = GitHub Actions schedule + Playwright";
+# Vercel cron cannot host Chromium). Every night at 06:00 UTC, plus a manual run, headless Chromium
+# opens the ten newest posted moments on the live site at `?verifySnapshot=1` and proves each one
+# still renders from its frozen record to the same palette hash and the same pixels (mean absolute
+# RGB diff under 2%) as the snapshot the visitor was shown. See `scripts/nightly-replay-check.mjs`.
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-replay
+  cancel-in-progress: false
+
+jobs:
+  replay-check:
+    name: Replay the 10 newest live moments
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install exact-pinned dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Verify the newest live moments replay to their saved snapshots
+        run: TARGET_URL=https://moment.quez.tech node scripts/nightly-replay-check.mjs
