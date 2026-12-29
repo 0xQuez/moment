@@ -35,11 +35,12 @@ const MUTE_RAMP_SEC = 0.16;
 const DRUM_FADE_SEC = 1.2;
 const DEFAULT_LEVEL = 0.6;
 const DEFAULT_BPM = 90;
+const DEFAULT_REVERB_DECAY_SEC = 1.6;
 const RUMBLE_LEVEL = 0.28;
 const RUMBLE_TICK_MS = 50;
 const RUMBLE_DEFAULT = { startSec: 0.2, endSec: 2.0, periodSec: 8 };
-
-const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+/** How long a deferred (outside-gesture) Tone.start() may stay pending before we fall back. */
+const DEFERRED_START_TIMEOUT_MS = 3000;
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -54,10 +55,9 @@ function dbToGain(db) {
   return 10 ** (db / 20);
 }
 
-/** MIDI number -> note name (`60 -> C4`). Pure arithmetic, no Tone call needed. */
-function midiToNote(midi) {
-  const m = Math.round(finiteOr(midi, 60));
-  return `${NOTE_NAMES[((m % 12) + 12) % 12]}${Math.floor(m / 12) - 1}`;
+/** MIDI number -> frequency in Hz (A4 = 440), so the night pitch multiplier can scale it. */
+function midiToFreq(midi) {
+  return 440 * 2 ** ((finiteOr(midi, 60) - 69) / 12);
 }
 
 function velocityPattern(list, length) {
@@ -90,8 +90,11 @@ function buildGraph(T, sound) {
   wow.connect(flutter);
   flutter.connect(masterGain);
 
-  // Chords: FM electric piano through the filter/wah, into a short room.
-  const reverb = keep(new T.Reverb({ decay: 1.6, preDelay: 0.02 }));
+  // Chords: FM electric piano through the filter/wah, into a short room. The tail length is the
+  // versioned recipe's `reverb.decaySec` (fixed for the life of this graph; a later recipe change
+  // slews only the wet level).
+  const reverbDecay = clamp(finiteOr(sound && sound.reverb && sound.reverb.decaySec, DEFAULT_REVERB_DECAY_SEC), 0.1, 10);
+  const reverb = keep(new T.Reverb({ decay: reverbDecay, preDelay: 0.02 }));
   reverb.wet.value = 0.18;
   reverb.connect(sumBus);
 
@@ -349,13 +352,24 @@ function disposeGraph(graph) {
  * Create the vinyl-bar score controller. Nothing touches the Web Audio API until
  * `startFromGesture()` runs inside a trusted event (or the gesture listeners installed by
  * `attachGestureUnlock()` fire). Same surface as the cathedral controller so the pages can swap
- * between them by generator version, plus `setDrumsOn()` for the dwell gate.
+ * between them by generator version, plus `setDrumsOn()` / `freezeDrums()` for the dwell gate
+ * and `notifyToneReady()` / `holdSilent()` for slow bundles and the replay gate.
+ *
+ * Activation intent is never dropped while the Tone bundle loads: a trusted gesture recorded
+ * before `window.Tone` exists is retried once when the bundle arrives (browsers keep "sticky"
+ * activation for that), and only a browser that actually rejects or stalls that deferred unlock
+ * falls back to the next trusted gesture. No gesture is ever manufactured and no prompt is shown.
+ *
+ * `getTimelineSeconds` (optional) is the shared visual clock: the thunderstorm swell reads the
+ * same `t` the canvas paints, so a replay that starts from a nonzero `snapshot_t` swells in phase.
  */
-export function createVinylBarAudio() {
+export function createVinylBarAudio(options = {}) {
+  const timelineSeconds =
+    options && typeof options.getTimelineSeconds === 'function' ? options.getTimelineSeconds : null;
   let Tone = null;
   let graph = null;
   let recipe = null;
-  /** 'idle' | 'starting' | 'running' | 'failed' | 'disposed' */
+  /** 'idle' | 'waiting' | 'starting' | 'running' | 'failed' | 'disposed' */
   let state = 'idle';
   let muted = false;
   let listenersBound = false;
@@ -365,6 +379,14 @@ export function createVinylBarAudio() {
   /** null = follow the recipe's dwell gate; true/false = the live page's dwell timer said so. */
   let manualDrums = null;
   let drumsOn = false;
+  /** A trusted gesture asked for sound while Tone was still loading; the bundle retries once. */
+  let pendingIntent = false;
+  /** Bumped per attempt so a superseded (timed out / disposed) start can never build a second graph. */
+  let attemptToken = 0;
+  /** Replay gate: the context is unlocked at the tap but output stays at zero until the gate passes. */
+  let outputHeld = false;
+  /** Posted confirmation: the stored record's gate owns the drums; the live timer is over. */
+  let drumsLocked = false;
   const rumble = { enabled: false, spec: null, level: 0 };
 
   function getTone() {
@@ -400,31 +422,50 @@ export function createVinylBarAudio() {
     return recipe && recipe.sound ? recipe.sound : null;
   }
 
-  /** Attempt to start the score. Must be called from inside a trusted gesture event. */
-  function startFromGesture() {
-    if (muted) return;
-    if (state === 'running' || state === 'starting' || state === 'disposed') return;
-    const T = getTone();
-    if (!T) {
-      // Tone has not finished loading: stay silent, the next gesture tries again.
-      state = 'failed';
-      return;
-    }
+  function canStart() {
+    return !muted && state !== 'running' && state !== 'starting' && state !== 'disposed';
+  }
+
+  function runStart(T, fromGesture) {
     state = 'starting';
+    const token = (attemptToken += 1);
+    let watchdog = null;
+    if (!fromGesture) {
+      // Outside the gesture the browser may allow resume() (sticky activation) or keep the
+      // promise pending forever. If it has not settled by the deadline, fall back to a gesture.
+      watchdog = setTimeout(() => {
+        if (token !== attemptToken || state !== 'starting') return;
+        pendingIntent = false;
+        lastError = 'audio unlock did not resolve outside a gesture';
+        state = 'failed';
+      }, DEFERRED_START_TIMEOUT_MS);
+    }
+    const settleWatchdog = () => {
+      if (watchdog) {
+        clearTimeout(watchdog);
+        watchdog = null;
+      }
+    };
     startPromise = (async () => {
       let built = null;
       try {
-        await T.start(); // first await: resume() runs inside the gesture event
-        if (state === 'disposed') return;
+        await T.start(); // first await: resume() runs inside the gesture event when there is one
+        if (token !== attemptToken || state === 'disposed') {
+          settleWatchdog();
+          return;
+        }
         built = buildGraph(T, currentSound());
         await built.reverb.ready;
-        if (state === 'disposed') {
+        if (token !== attemptToken || state === 'disposed') {
+          settleWatchdog();
           disposeGraph(built);
           return;
         }
+        settleWatchdog();
         graph = built;
         graph.startedAtSec = performance.now() / 1000;
         state = 'running';
+        pendingIntent = false;
         applySound(currentSound(), true);
         // Start the transport from zero with every part running.
         graph.transport.stop();
@@ -432,17 +473,52 @@ export function createVinylBarAudio() {
         graph.transport.start();
         applyDrums(currentSound(), false);
         graph.masterGain.gain.value = 0;
-        graph.masterGain.gain.rampTo(muted ? 0 : graph.masterLevel, MUTE_RAMP_SEC);
+        graph.masterGain.gain.rampTo(muted || outputHeld ? 0 : graph.masterLevel, MUTE_RAMP_SEC);
         unbindGesture();
       } catch (error) {
+        settleWatchdog();
+        if (token !== attemptToken) return;
         if (built) disposeGraph(built);
         graph = null;
         startPromise = null;
+        // This attempt is over: the browser rejected it (or it failed while building). The
+        // gesture listeners stay bound, so the next trusted activation retries.
+        pendingIntent = false;
         lastError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
         state = state === 'disposed' ? 'disposed' : 'failed';
-        // Keep the gesture listeners bound: the next trusted activation retries.
       }
     })();
+  }
+
+  /**
+   * Attempt to start the score. Called from inside a trusted gesture event (the gesture
+   * listeners, the unmute click, a replay tap). If Tone is still loading the intent is remembered
+   * and retried once by `notifyToneReady()` / `updateRecipe()`.
+   */
+  function startFromGesture() {
+    if (!canStart()) return;
+    const T = getTone();
+    if (!T) {
+      // Tone has not finished loading: remember the trusted activation, do not drop it.
+      pendingIntent = true;
+      state = 'waiting';
+      return;
+    }
+    pendingIntent = false;
+    runStart(T, true);
+  }
+
+  /**
+   * The Tone bundle just became available. A gesture recorded while it loaded still counts as
+   * activation (sticky activation in Chromium; other browsers may reject or stall the deferred
+   * resume, in which case the next trusted gesture retries). No-op when there is no such intent.
+   */
+  function notifyToneReady() {
+    if (muted || state === 'running' || state === 'starting' || state === 'disposed') return;
+    if (!pendingIntent) return;
+    const T = getTone();
+    if (!T) return;
+    runStart(T, false);
   }
 
   // ---------- thunderstorm rumble (one sine-squared swell per 8 s cycle) ----------
@@ -454,8 +530,14 @@ export function createVinylBarAudio() {
     const start = finiteOr(spec.startSec, RUMBLE_DEFAULT.startSec);
     const end = finiteOr(spec.endSec, RUMBLE_DEFAULT.endSec);
     const offset = finiteOr(spec.phaseOffsetSec, 0);
-    const elapsed = performance.now() / 1000 - graph.startedAtSec;
-    const q = (((elapsed + offset) % period) + period) % period;
+    // The swell follows the shared visual clock when the page provides one (the canvas `t`), so
+    // a live replay that starts at a nonzero snapshot_t swells in the same phase as its flash.
+    let timeline = performance.now() / 1000 - graph.startedAtSec;
+    if (timelineSeconds) {
+      const frameT = Number(timelineSeconds());
+      if (Number.isFinite(frameT)) timeline = frameT;
+    }
+    const q = (((timeline + offset) % period) + period) % period;
     let env = 0;
     if (end > start && q >= start && q <= end) {
       const u = (q - start) / (end - start);
@@ -501,6 +583,9 @@ export function createVinylBarAudio() {
     if (!g || state !== 'running' || !sound) return;
     const glide = immediate ? 0.08 : RAMP_SEC;
     g.sound = sound;
+    // Night pitch: design-spec §2 scales the base score's frequencies (2/3 at deep night).
+    const night = sound.night || {};
+    const pitch = clamp(finiteOr(night.pitchMultiplier, 1), 0.25, 4);
 
     // Tempo and swing.
     g.transport.bpm.rampTo(clamp(finiteOr(sound.tempoBpm, DEFAULT_BPM), 40, 200), 0.4);
@@ -517,7 +602,7 @@ export function createVinylBarAudio() {
 
     const midnight = !!(rare.local_midnight && rare.local_midnight.enabled);
     const midnightSub = (rare.local_midnight && rare.local_midnight.subBass) || {};
-    const subSemitones = finiteOr(midnightSub.semitones, -12);
+    const subSemitones = finiteOr(midnightSub.semitones, -7);
     const subDb = finiteOr(midnightSub.gainDb, -10);
     g.subGain.gain.rampTo(midnight ? dbToGain(subDb) : 0, 0.4);
 
@@ -525,21 +610,22 @@ export function createVinylBarAudio() {
     setRumble(!!(storm && storm.enabled), storm && storm.rumble ? storm.rumble : RUMBLE_DEFAULT);
 
     // Scheduled parts: chords (4 bars x 8 steps), bass (4 bars x 8 steps), drums (1 bar x 16),
-    // crackle (1 bar x 32). Events are replaced in place; the transport never restarts.
+    // crackle (1 bar x 32). Events are replaced in place; the transport never restarts. Pitched
+    // voices take frequencies (Hz) so the recipe's night pitch multiplier applies exactly.
     const chords = Array.isArray(sound.chords) ? sound.chords : [];
     const chordSteps = Array.isArray(sound.chordSteps) ? sound.chordSteps : [];
     const chordEvents = [];
     for (let bar = 0; bar < 4; bar++) {
       const chord = chords.length ? chords[bar % chords.length] : null;
-      const notes = chord && Array.isArray(chord.midi) ? chord.midi.map(midiToNote) : [];
-      const top = notes.length ? notes[notes.length - 1] : null;
+      const notes = chord && Array.isArray(chord.midi) ? chord.midi.map((m) => midiToFreq(m) * pitch) : [];
+      const topMidi = chord && Array.isArray(chord.midi) && chord.midi.length ? chord.midi[chord.midi.length - 1] : null;
       for (let step = 0; step < 8; step++) {
         chordEvents.push(
           chord && chordSteps[step]
             ? {
                 notes,
                 velocity: step === 0 ? 0.78 : 0.66,
-                bellNote: fullMoon && top ? midiToNote(chord.midi[chord.midi.length - 1] + bellSemitones) : null,
+                bellNote: fullMoon && topMidi !== null ? midiToFreq(topMidi + bellSemitones) * pitch : null,
                 bellVelocity: 0.5,
               }
             : null,
@@ -555,10 +641,10 @@ export function createVinylBarAudio() {
       bassEvents.push(
         entry
           ? {
-              note: midiToNote(entry.midi),
+              note: midiToFreq(entry.midi) * pitch,
               dur: entry.dur || '8n',
               velocity: clamp(finiteOr(entry.velocity, 0.8), 0, 1),
-              subNote: midnight && i % 8 === 0 ? midiToNote(entry.midi + subSemitones) : null,
+              subNote: midnight && i % 8 === 0 ? midiToFreq(entry.midi + subSemitones) * pitch : null,
               subVelocity: 0.6,
             }
           : null,
@@ -601,9 +687,15 @@ export function createVinylBarAudio() {
     const reverb = sound.reverb || {};
     g.reverb.wet.rampTo(clamp(finiteOr(reverb.wet, 0.18), 0, 0.8), 0.4);
     g.masterLevel = clamp(finiteOr(sound.level, DEFAULT_LEVEL), 0.1, 1);
-    g.masterGain.gain.rampTo(muted ? 0 : g.masterLevel, MUTE_RAMP_SEC);
+    g.masterGain.gain.rampTo(muted || outputHeld ? 0 : g.masterLevel, MUTE_RAMP_SEC);
 
     applyDrums(sound, immediate);
+  }
+
+  function applyOutput() {
+    if (graph && state === 'running') {
+      graph.masterGain.gain.rampTo(muted || outputHeld ? 0 : graph.masterLevel, MUTE_RAMP_SEC);
+    }
   }
 
   return {
@@ -615,10 +707,23 @@ export function createVinylBarAudio() {
     /** Start from inside a trusted event (e.g. the unmute click). Honours the mute state. */
     startFromGesture,
 
+    /** The Tone bundle is in: retry a gesture that was recorded while it was still loading. */
+    notifyToneReady,
+
+    /**
+     * Hold the output at zero without touching the context (replay unlocks at the tap, then only
+     * lets sound through once the snapshot gate has passed). Releasing ramps in over 160 ms.
+     */
+    holdSilent(hold) {
+      outputHeld = !!hold;
+      applyOutput();
+    },
+
     /** Feed the latest recipe; events swap in place and continuous parameters slew. */
     updateRecipe(nextRecipe) {
       recipe = nextRecipe || null;
       if (state === 'running' && graph) applySound(currentSound(), false);
+      else if (pendingIntent) notifyToneReady();
     },
 
     /**
@@ -626,12 +731,25 @@ export function createVinylBarAudio() {
      * Only the drum gate moves — the lane, the chords and the seed are untouched.
      */
     setDrumsOn(on) {
+      if (drumsLocked) return;
       manualDrums = !!on;
+      if (graph && state === 'running') applyDrums(currentSound(), false);
+    },
+
+    /**
+     * The moment is posted: the saved record's effective gate owns the drums from here and the
+     * live timer's override is dropped. `gateOn` pins the gate captured at the Post click;
+     * omitted, the current recipe's stored gate is used.
+     */
+    freezeDrums(gateOn) {
+      drumsLocked = true;
+      manualDrums = typeof gateOn === 'boolean' ? gateOn : null;
       if (graph && state === 'running') applyDrums(currentSound(), false);
     },
 
     /** Hand the drum gate back to the recipe (used when the reveal restarts after a retry). */
     resetDrumsGate() {
+      drumsLocked = false;
       manualDrums = null;
       if (graph && state === 'running') applyDrums(currentSound(), false);
     },
@@ -643,9 +761,7 @@ export function createVinylBarAudio() {
     /** Ramp out/in over 160 ms. Audio keeps running while muted so unmute is instant. */
     setMuted(nextMuted) {
       muted = !!nextMuted;
-      if (graph && state === 'running') {
-        graph.masterGain.gain.rampTo(muted ? 0 : graph.masterLevel, MUTE_RAMP_SEC);
-      }
+      applyOutput();
     },
 
     isMuted() {
@@ -654,6 +770,16 @@ export function createVinylBarAudio() {
 
     getState() {
       return state;
+    },
+
+    /** True while a trusted gesture is remembered and the score has not started yet. */
+    hasPendingIntent() {
+      return pendingIntent;
+    },
+
+    /** The thunderstorm swell's current envelope (diagnostics + tests; 0 when no storm). */
+    getRumbleLevel() {
+      return rumble.level;
     },
 
     /** The last start failure, for diagnostics only (state is what callers act on). */
@@ -684,6 +810,9 @@ export function createVinylBarAudio() {
     /** Stop everything, clear timers, release every node and the gesture listeners. */
     dispose() {
       state = 'disposed';
+      // Cancel any attempt still awaiting Tone.start() or the reverb render.
+      attemptToken += 1;
+      pendingIntent = false;
       unbindGesture();
       if (rumbleTimer) {
         clearInterval(rumbleTimer);

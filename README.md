@@ -47,7 +47,7 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
 | `src/audio/cathedral.js` | The v1.0.0 score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. **Superseded 2026-12-29 — kept so the three v1.0.0 moments replay unchanged.** |
-| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb`, rare accents; gesture unlock, mute, live `updateRecipe`, `setDrumsOn`, `dispose`. |
+| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb` (decay from the recipe), rare accents (with the storm swell on the canvas's own `t`); gesture unlock with remembered intent (`notifyToneReady`), `holdSilent` for the replay gate, mute, live `updateRecipe`, `setDrumsOn` / `freezeDrums`, `dispose`. |
 | `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`, `ReplayPlayer` (+ its error boundary), `ReportButton`, `SiteHeader`, `MomentDetail`, `MomentLoadError`. |
 | `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
 | `src/app/board/page.tsx` | `/board`: 24-per-page gallery from `/api/moments`, `Load more`, one live player at a time, Report. |
@@ -67,9 +67,10 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
 | `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
-| `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0, the vinyl-bar module. |
+| `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0 (visual seed identical, device only in the sound seed), night pitch/tempo + midnight fifth + wording, the vinyl-bar module and controller (activation intent, rejected/stalled deferred unlock, dispose, drum-gate freeze, output hold, reverb decay from the recipe, storm swell on the visual clock). |
 | `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
 | `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (11 tests per project): `/` first paint, two worlds, message edit + sound row, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
+| `tests/e2e/audio-v2.spec.ts` | The sound-v2 audio regressions (7 tests per project): first trusted key/touch while Tone loads (QA-01), posted confirmation staying at the stored drum gate past 20 s (QA-02), the late-201 race, the failed-save draft clock, stored replay and the replay-tap activation/cancel flow. |
 | `tests/e2e/legacy-v1.spec.ts` | The v1.0.0 replay guard: the three pre-revision moments still derive their stored seed + palette hash, match their snapshots inside 2%, show the ten v1.0.0 rows with no sound row, and still start the cathedral score. Skips if a record has left the public board. |
 | `tests/e2e/{db,helpers}.ts`, `global-{setup,teardown}.ts` | E2E bookkeeping: clear the local rate-limit budget, delete the run's synthetic moments, probes, canvas sampling, pixel diff. |
 | `playwright.config.ts` | Two projects (1280x800, 390x844), `next start` on :3100, workers 1. |
@@ -417,8 +418,8 @@ diff 0.27–0.30%, ten rows, no sound row). New moments are created with `v1.1.0
 ### What plays
 
 Every v1.1.0 moment plays one of six lanes. A lane fixes its tempo range, swing, chord grid, bass
-pattern and drum pattern; the seed then resolves the numbers inside the lane's ranges (tempo, key,
-progression, wah rate, crackle density, wow/flutter, room).
+pattern and drum pattern; the sound seed then resolves the numbers inside the lane's ranges (tempo,
+key, progression, wah rate, crackle density, wow/flutter, room).
 
 | Lane | Id | BPM | Swing | Chords per bar (8th grid) | Bass | Drums | Drums from the start |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -438,8 +439,8 @@ Graph, all Tone.js and no audio files (`src/audio/vinyl-bar.js`):
 
 | Part | Synthesis |
 | --- | --- |
-| Chords | `PolySynth(FMSynth)` sine carrier + sine modulator, long decay → `AutoFilter` (`lowpass -24`, wah or slow sweep 0.04–0.4 Hz) → `Tone.Reverb` (1.2–2.6 s, wet 0.16–0.24) |
-| Bass | `MonoSynth` saw + lowpass envelope, 8-step pattern per bar; a sine sub an octave down on beat 1 when `local_midnight` |
+| Chords | `PolySynth(FMSynth)` sine carrier + sine modulator, long decay → `AutoFilter` (`lowpass -24`, wah or slow sweep 0.04–0.4 Hz) → `Tone.Reverb` (decay from `sound.reverb.decaySec`, 1.2–2.6 s, wet 0.16–0.24) |
+| Bass | `MonoSynth` saw + lowpass envelope, 8-step pattern per bar; a sine sub a **fifth** down (−7 semitones) on beat 1 when `local_midnight` |
 | Drums | `MembraneSynth` kick, `NoiseSynth` snare (bandpass 1.9 kHz), `NoiseSynth` hat (highpass 7.2 kHz) → `drumGate` |
 | Bell | a quiet sine an octave above the top chord note when `full_moon` |
 | Vinyl | pink-noise hiss (bandpass 3.4 kHz) + `NoiseSynth` crackle pops driven by a stored 32-step velocity pattern |
@@ -450,6 +451,13 @@ No melody and no lyric is generated, from the message or otherwise: the six lane
 voicings, bass and drums, and the message only enters the lane pick (as length + mood signature).
 The `AudioToggle` mute is the same remembered `moment_muted` key; sound still starts on the first
 trusted gesture (typing counts) and there is still no "enable sound" dialog.
+
+**Day/night on the score (design-spec §2).** The same sky `brightness` that paints the palette
+sets the base score: `night = 1 - smooth((brightness - .28)/.46)`,
+`nightPitchMultiplier = lerp(1, 2/3, night)` and `tempoMultiplier = lerp(1, 1.30, night)` (a
+duration factor, so the BPM divides by it). `sound.night` carries the three numbers, `tempoBpm` is
+the resulting (slowed) BPM, and the controller converts every pitched note to Hz and multiplies it
+by `pitchMultiplier`; at hour 13 the multipliers are 1, at deep night they sit at 2/3 and 1.3×.
 
 ### The lane pick (deterministic, weighted, provable)
 
@@ -498,7 +506,9 @@ change **only the city** and the lane flips (City pop → Soul jazz). The same s
 eleven inputs over a fixed grid of records and asserts that each one flips the lane somewhere — the
 "any single input change can change the lane" rule is a test, not a claim. The audio parameters are
 snapshotted too: `SHA-256(JSON.stringify(recipe.sound))` is pinned per fixture
-(`cc429ff6…`, `8aaafe39…`, `368c9277…`), so any change to a groove number needs a new version.
+(`224f0fe6…`, `3feefeb5…`, `94e44388…`), so any change to a groove number needs a new version. That
+hash pins the **recipe numbers**, not the rendered waveform — the controller tests pin the mapping
+from recipe to graph (decay, pitch multiplier, drum gate, storm phase, output hold).
 
 **Trade-off — weighted hash draw, not an editorial table.** "Rain means jazz" would read nicely but
 cannot promise that every input can change the pick, hides the rules where nobody can inspect them,
@@ -513,17 +523,19 @@ name, the sentence describing the formula with the winning and runner-up scores,
 inputs sorted by contribution —
 
 ```
-City — weight 1.6 × 0.69 = 1.11 (17% of the winning score)
-Typing rhythm — weight 1 × 0.84 = 0.84 (13% of the winning score)
+City — weight 1.6, hashed value 0.69, score 1.11 (17% of the winning score)
+Typing rhythm — weight 1, hashed value 0.84, score 0.84 (13% of the winning score)
 …
-Device — weight 0.8 × 0.39 = 0.31 (5% of the winning score)
+Device — weight 0.8, hashed value 0.39, score 0.31 (5% of the winning score)
 ```
 
-— followed by the dwell rule ("Drums come in after 20 s on the page. Drums never change which lane
-is picked."). Every explanation row states its own weight, and the three v1.0.0 sentences that
-described the cathedral score ("deeper and slower at night", "how wide and long the chords sound",
-"how the image and sound pulse") are replaced in v1.1.0 so the copy matches the code. v1.0.0 records
-keep their ten rows and show no sound row.
+— followed by the dwell rule ("Drums come in 20 s after the reveal. Drums never change which lane
+is picked."). Each term is labelled instead of printed as `a × b = c`, and the sound sentence says
+the displayed values are rounded separately, so the row never reads like an exact equation that
+does not hold. Every explanation row states its own weight, and the three v1.0.0 sentences that
+described the cathedral score are replaced in v1.1.0 so the copy matches the code: the time row now
+states the night pitch/tempo reduction and the Device row says it does not change the picture.
+v1.0.0 records keep their ten rows and show no sound row.
 
 ### Dwell drums (time spent)
 
@@ -536,6 +548,16 @@ posting, to the millisecond) are stored in `raw_inputs` at creation, and replay 
 timeline from the stored values (`sound.dwell.drumsOn`). The gate is `isDwellReached(dwellSec,
 thresholdSec)`: `elapsed >= threshold`, nothing more.
 
+**Posting freezes the gate to the record.** `Post moment` captures the exact recipe the server will
+store (`raw_inputs` with the `dwell_sec` at that click) and its effective gate, then stops the live
+dwell timer. When the `201` arrives, the score is fed that captured recipe and the drum gate is
+pinned with `audio.freezeDrums(gateOn)` — so a confirmation that was posted at ~1.2 s never gains
+drums at the 20 s mark, and a `201` that lands after 20 s (a slow network) is still pinned to the
+gate the record was saved with rather than whatever the live timer would have done. A failed save
+(server rejection or network failure) re-arms the live timer for the time left on the draft's
+clock. The stored record itself is never rewritten, and the score follows `activeRecipe`, which is
+the frozen recipe after posting and the live draft before it.
+
 ### Device type comes back
 
 Device type is the eleventh input again (PLAN amendment Q12): `detectDeviceType()` reads the user
@@ -546,13 +568,27 @@ replay reads the stored value — a device change on the client can never rewrit
 
 ### v1.1.0 seed and identity
 
-`deriveSeed(raw_inputs)` for v1.1.0 = `SHA-256([ 'v1.1.0', <v1.0.0 seed>, device_type ])`. The
-ten original inputs are hashed exactly as v1.0.0 hashed them and only the version string and the
-device type are new, so the v1.0.0 seed stays legible inside the new one and v1.0.0 records keep
-their identity. `paletteHash` is the v1.0.0 palette hash unchanged: the palette object *is* the
-v1.0.0 palette, and the replay gate compares the hash against the stored value. `POST /api/moments`
-now derives the seed/palette with `getGenerator(generator_version)` instead of hard-coding gen-v1,
-so a v1.1.0 post is accepted with the client's own seed.
+The picture and the score have separate seeds:
+
+- **Visual seed = the v1.0.0 seed, unchanged** (`deriveSeed`). Grain and spray sample from
+  `recipe.seed`, so keeping it device-independent keeps a v1.1.0 frame identical to the v1.0.0 frame
+  for the same ten inputs. Device type never changes a pixel (asserted: the same frame for desktop,
+  tablet and mobile), per PLAN Q12 as amended: device returns as a **sound-lane** input only.
+- **Sound seed = `SHA-256([ 'v1.1.0', <v1.0.0 seed>, device_type, 'sound' ])`** (`deriveSoundSeed`,
+  stored on the recipe as `soundSeed`). It feeds every score stream (tempo, key, progression, wah,
+  vinyl, room) and the lane pick already hashes device_type with weight 0.8.
+- `paletteHash` is the v1.0.0 palette hash unchanged: the palette object *is* the v1.0.0 palette,
+  and the replay gate compares the hash against the stored value. `POST /api/moments` derives the
+  seed/palette with `getGenerator(generator_version)` instead of hard-coding gen-v1.
+
+**Freeze boundary.** `gen-v1.1.0` was never released — no v1.1.0 record exists in the database — so
+the sound-v2 corrections (device-independent visual seed, night pitch/tempo, midnight fifth, decay
+from the recipe) landed inside v1.1.0 before the first post. From the first v1.1.0 record on,
+v1.1.0 is frozen like v1.0.0: a recipe change ships as `gen-v1.1.1.js` registered in
+`registry.js`. The v1.1.0 freeze set is `gen-v1.1.js` + `sound-v2.js` + `lanes.js` (recipe) and the
+replay wiring that names the controller: `ReplayPlayer.tsx` dispatches
+`SCORE_CONTROLLERS = { 'v1.0.0': cathedral, 'v1.1.0': vinyl-bar }` explicitly and throws for a
+version it has no score for.
 
 ## Design choices and trade-offs
 
@@ -782,15 +818,22 @@ plays the vinyl-bar record.
   vinyl-bar graph fixes its short room tail when the score starts.
 - **No "enable sound" dialog:** passive `pointerdown` + `keydown` listeners (installed with the
   shell, not with visual readiness) call `Tone.start()` inside the first trusted gesture — typing
-  in the message box counts. The listeners stay bound until a start succeeds, so a blocked or
-  late start retries on the next gesture. Mute ramps the master gain out/in over 160 ms, persists
-  as `moment_muted` in localStorage, and keeps the graph running so unmute is instant; the unmute
-  click itself is the gesture that starts a still-idle graph. Audio failure never blocks the art.
+  in the message box counts. **A gesture is never dropped while the Tone bundle loads:** if
+  `window.Tone` is not there yet the controller records the activation intent (`state = 'waiting'`,
+  `hasPendingIntent()`), and `notifyToneReady()` — called when `loadVendor('Tone')` resolves —
+  retries the unlock once. Chromium's sticky activation lets that deferred `resume()` succeed; a
+  browser that rejects it, or leaves the promise pending for 3 s (watchdog), drops back to
+  `failed` with the listeners still bound, so only a real rejection or stall waits for the next
+  trusted gesture. No synthetic event is ever dispatched. Mute ramps the master gain out/in over
+  160 ms, persists as `moment_muted` in localStorage, and keeps the graph running so unmute is
+  instant; the unmute click itself is the gesture that starts a still-idle graph. Audio failure
+  never blocks the art.
 - **Diagnostics:** `window.__MOMENT_DEBUG__` carries `{ seed, paletteHash, generatorVersion,
   tSeconds }` from the canvas, and `window.__MOMENT_AUDIO__` exposes the controller's state plus
-  `getLevel()` (RMS of the last 256 post-limiter samples) — and on the vinyl-bar score `getLane()`
-  and `getDrumsOn()` — which is how the headless checks prove the score is audible, that the right
-  lane is playing and that the dwell gate opened.
+  `getLevel()` (RMS of the last 256 post-limiter samples) — and on the vinyl-bar score `getLane()`,
+  `getDrumsOn()`, `hasPendingIntent()` and `getRumbleLevel()` — which is how the headless checks
+  prove the score is audible, that the right lane is playing, that the dwell gate opened and that
+  the storm swell follows the visual clock.
 
 **Zero third-party requests, including the one p5 makes on its own.** p5 2.x's i18n bootstrap
 fetches `./<navigator.language>.json` and then a translation JSON from its jsDelivr path at bundle
@@ -826,14 +869,24 @@ snapshot.` and posts `{ moment_id, generator_version, browser, error_text }` to 
 (202). The stored copy is lossy WebP (quality 0.94), so the measured difference is small but never
 zero: **0.27%**, twelve times under the gate.
 
-**The audio starts from the tap itself.** The tap on `Play` is the autoplay gesture: once the gate
-passes, the score controller is built, fed the stored recipe and started, then the canvas begins
-advancing from `snapshot_t` so the live replay visibly continues the frame the snapshot froze. Tone
-is warmed on mount (`VendorScripts`), so the bundle is in memory before the tap; the reuse of the
-`/` controller keeps every lever identical (mute preference, 160 ms slews, reverb tail from the
-stored recipe). One controller exists at a time: a second tap on the board stops the first player,
-playing pauses when the report dialog opens, when the card scrolls fully out of view and when the
-page is left. A refused autoplay never kills the art — the banner offers `Try sound again`.
+**The audio starts from the tap itself.** The tap on `Play` is the autoplay gesture: the tap
+handler primes the score synchronously (`primeFromTap`: controller created, recipe fed, context
+resumed, output held at zero with `holdSilent(true)`), so the activation is captured before the
+snapshot gate and the Tone wait can run. Only when the gate passes does `startReplay` release the
+hold and let the score ramp in (and `failReplay` disposes the primed graph if it does not), so the
+gate still decides whether a sample is ever heard. The canvas then begins advancing from
+`snapshot_t` so the live replay visibly continues the frame the snapshot froze. Tone is warmed on
+mount (`VendorScripts`); if a tap lands while the bundle is still loading, the controller keeps
+the tap's intent (`waiting`) and `notifyToneReady()` starts it when Tone lands. One controller
+exists at a time: a second tap on the board stops the first player, playing pauses when the report
+dialog opens, when the card scrolls fully out of view and when the page is left. A refused autoplay
+never kills the art — the banner offers `Try sound again`.
+
+**One timeline for the picture and the thunderstorm.** The vinyl-bar controller takes an optional
+`getTimelineSeconds` provider; `page.tsx` and `ReplayPlayer` pass the canvas's painted `t`
+(`getTimeSeconds()`), and the rumble swell reads that instead of its own elapsed time. A replay
+that starts from a nonzero `snapshot_t` therefore swells in the same phase as the flash on screen
+(unit-tested with a score that starts at t = 1 s, inside the 0.2–2.0 s window).
 
 **Two QA hooks, both query-string only.** `?verifySnapshot=1` paints the stored frame immediately,
 builds no audio and publishes `window.__MOMENT_REPLAY_READY__ = { id, seed, paletteHash, snapshot_t,
@@ -859,13 +912,19 @@ explanation survives even when the live replay cannot start, and never depends o
 clock, weather or location. The client only renders it.
 
 **The E2E suite runs against the built app and its own storage side effects.** `npm run verify` is
-`test:unit && build && test:e2e`; Playwright boots `next start` on :3100 and runs eleven serial
-tests in each of two projects (desktop 1280x800, mobile 390x844), so every assertion is made twice. It
-records every request and fails on any host other than our origin and the snapshot bucket (the CDN
-list is named explicitly), fails on console/page errors, and fails on a 4xx/5xx it did not
-provoke. It measures the things a screenshot cannot: the world-vs-world canvas difference (36%),
-the message-edit repaint, and the replay-vs-snapshot pixel difference (0.27%). `workers: 1` is not
-a speed compromise — the suite posts to one Supabase project and one per-IP budget.
+`test:unit && build && test:e2e`; Playwright boots `next start` on :3100 and runs three specs in
+each of two projects (desktop 1280x800, mobile 390x844), so every assertion is made twice:
+`smoke.spec.ts` (11 tests: first paint, worlds, editing, posting, snapshot diff, fallback, revisit,
+replay, report, board playback), `audio-v2.spec.ts` (7 tests: the QA-01 first-gesture keyboard and
+touch cases with a held Tone bundle, the QA-02 post-freeze case staying past 20 s, the late-201
+race, the failed-save draft clock, stored replay and the replay-tap activation/cancel flow) and
+`legacy-v1.spec.ts` (the v1.0.0 replay guard). It records every request and fails on any host other
+than our origin and the snapshot bucket (the CDN list is named explicitly), fails on console/page
+errors, and fails on a 4xx/5xx it did not provoke. It measures the things a screenshot cannot: the
+world-vs-world canvas difference (36%), the message-edit repaint, and the replay-vs-snapshot pixel
+difference (0.27%). `workers: 1` is not a speed compromise — the suite posts to one Supabase
+project and one per-IP budget. `audio-v2.spec.ts` clears the rate budget after its own posts and
+prefixes every message `e2e-smoke`, so `global-teardown.ts` removes its synthetic records.
 
 ## Not in v1
 

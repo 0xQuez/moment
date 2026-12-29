@@ -299,6 +299,8 @@ function disposeGraph(graph) {
  * @returns {{
  *   attachGestureUnlock: () => void,
  *   startFromGesture: () => void,
+ *   notifyToneReady: () => void,
+ *   holdSilent: (hold: boolean) => void,
  *   updateRecipe: (recipe: object | null) => void,
  *   setMuted: (muted: boolean) => void,
  *   isMuted: () => boolean,
@@ -318,6 +320,10 @@ export function createCathedralAudio() {
   let decayTimer = null;
   let rumbleTimer = null;
   let lastError = null;
+  /** A trusted gesture asked for sound while Tone was still loading; the bundle retries once. */
+  let pendingIntent = false;
+  /** Replay gate: output stays at zero until the snapshot match allows it. */
+  let outputHeld = false;
   const rumble = { enabled: false, spec: null, level: 0 };
 
   function getTone() {
@@ -355,15 +361,31 @@ export function createCathedralAudio() {
     if (state === 'running' || state === 'starting' || state === 'disposed') return;
     const T = getTone();
     if (!T) {
-      // Tone has not finished loading: stay silent, the next gesture tries again.
-      state = 'failed';
+      // Tone has not finished loading: remember the trusted activation, do not drop it.
+      pendingIntent = true;
+      state = 'waiting';
       return;
     }
+    pendingIntent = false;
+    runStart(T);
+  }
+
+  /** The Tone bundle is in: retry a gesture recorded while it loaded (sticky activation). */
+  function notifyToneReady() {
+    if (muted || state === 'running' || state === 'starting' || state === 'disposed') return;
+    if (!pendingIntent) return;
+    const T = getTone();
+    if (!T) return;
+    pendingIntent = false;
+    runStart(T);
+  }
+
+  function runStart(T) {
     state = 'starting';
     startPromise = (async () => {
       let built = null;
       try {
-        await T.start(); // first await: resume() runs inside the gesture event
+        await T.start(); // first await: resume() runs inside the gesture event when there is one
         if (state === 'disposed') return;
         built = buildGraph(T, recipe && recipe.audio ? finiteOr(recipe.audio.reverbDecaySec, DEFAULT_DECAY_SEC) : DEFAULT_DECAY_SEC);
         await built.reverb.ready;
@@ -373,14 +395,16 @@ export function createCathedralAudio() {
         }
         graph = built;
         state = 'running';
+        pendingIntent = false;
         applyRecipe(recipe, true);
         graph.masterGain.gain.value = 0;
-        graph.masterGain.gain.rampTo(muted ? 0 : MASTER_LEVEL, MUTE_RAMP_SEC);
+        graph.masterGain.gain.rampTo(muted || outputHeld ? 0 : MASTER_LEVEL, MUTE_RAMP_SEC);
         unbindGesture();
       } catch (error) {
         if (built) disposeGraph(built);
         graph = null;
         startPromise = null;
+        pendingIntent = false;
         lastError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
         state = state === 'disposed' ? 'disposed' : 'failed';
         // Keep the gesture listeners bound: the next trusted activation retries.
@@ -527,17 +551,29 @@ export function createCathedralAudio() {
     /** Start from inside a trusted event (e.g. the unmute click). Honours the mute state. */
     startFromGesture,
 
+    /** The Tone bundle is in: retry a gesture that was recorded while it was still loading. */
+    notifyToneReady,
+
+    /** Hold the output at zero without touching the context (replay gate). */
+    holdSilent(hold) {
+      outputHeld = !!hold;
+      if (graph && state === 'running') {
+        graph.masterGain.gain.rampTo(muted || outputHeld ? 0 : MASTER_LEVEL, MUTE_RAMP_SEC);
+      }
+    },
+
     /** Feed the latest recipe; every parameter slews, nothing restarts. */
     updateRecipe(nextRecipe) {
       recipe = nextRecipe || null;
       if (state === 'running' && graph) applyRecipe(recipe, false);
+      else if (pendingIntent) notifyToneReady();
     },
 
     /** Ramp out/in over 160 ms. Audio keeps running while muted so unmute is instant. */
     setMuted(nextMuted) {
       muted = !!nextMuted;
       if (graph && state === 'running') {
-        graph.masterGain.gain.rampTo(muted ? 0 : MASTER_LEVEL, MUTE_RAMP_SEC);
+        graph.masterGain.gain.rampTo(muted || outputHeld ? 0 : MASTER_LEVEL, MUTE_RAMP_SEC);
       }
     },
 
@@ -571,6 +607,7 @@ export function createCathedralAudio() {
     /** Stop everything, clear timers, release every node and the gesture listeners. */
     dispose() {
       state = 'disposed';
+      pendingIntent = false;
       unbindGesture();
       if (decayTimer) {
         clearTimeout(decayTimer);
