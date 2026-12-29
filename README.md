@@ -115,7 +115,10 @@ node scripts/load-test.mjs              # 100 concurrent visitors + first frames
 
 `npm run test:e2e` boots the production build itself (`next start` on **:3100**, so a dev server
 left on :3000 can never be tested by accident), needs `.env.local` (Supabase + `IP_HASH_SALT`) and
-a Chromium binary (`npx playwright install chromium` once per machine). It **posts moments, files
+Playwright browsers (`npx playwright install chromium webkit` once per machine; on Linux use
+`npx playwright install --with-deps chromium webkit`). **WebKit is mandatory**: the trusted-audio
+gate in `tests/e2e/audio-v2-trusted-gate.spec.ts` launches an iPhone 13 WebKit emulation, and a
+Chromium-only install fails that test (`Executable doesn't exist …/webkit-…`). It **posts moments, files
 reports and errors, uploads Storage objects and records rate events**, so it refuses to run unless
 the environment explicitly names a disposable backend:
 
@@ -127,6 +130,11 @@ npm run verify:isolated
 #   exports E2E_BACKEND=disposable + SUPABASE_URL/SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY,
 #   runs `npm run verify` with them, and deletes the cluster afterwards.
 ```
+
+The isolated command needs no shared `.env.local`: it supplies its own disposable `SUPABASE_*`
+values and `IP_HASH_SALT`. It needs the same `chromium` + `webkit` Playwright install. Run it
+serially per checkout — two concurrent runs of the same checkout share `test-results/e2e` and can
+collide.
 
 The gate (`assertDisposableBackend` in `tests/e2e/db.ts`, checked by `playwright.config.ts`)
 refuses to run when `E2E_BACKEND` is not `disposable`, when `SUPABASE_*` is missing from the
