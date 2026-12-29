@@ -1,0 +1,23 @@
+# Moment — the v1.0.0 generator freeze.
+#
+# `gen-v1.js` freezes the moment the first live moment is posted: every posted record stores
+# `generator_version: "v1.0.0"` and is replayed by these exact bytes. `tests/determinism.test.mjs`
+# hashes each file below and fails the build on any difference, so a fix can never silently
+# repaint art that is already on the board.
+#
+# A fix ships as a NEW file (`src/engine/gen-v1.0.1.js`), registered in `src/engine/registry.js`
+# with its own frozen tokens copy (`tokens-v1.0.1.js`) if it needs different numbers. Old moments
+# keep `v1.0.0` and this manifest is never edited.
+#
+# The render path is gen-v1.js plus the three modules it imports, so all four are frozen:
+#   gen-v1.js     — deriveSeed / buildRecipe / renderFrame / the ten-input maths (required)
+#   prng.js       — hashString + createPrng (the seed and every stream)          (required)
+#   astro.js      — isFullMoon / isLocalMidnight (three derived rare traits)
+#   tokens-v1.js  — the engine's frozen copy of the design tokens it consumes
+#
+# Verify by hand:  shasum -a 256 -c docs/gen-v1-freeze.sha256      (macOS)
+#                  sha256sum -c docs/gen-v1-freeze.sha256          (Linux)
+8394ed529d9a25fabe38373cc495bf88cdd5ed5fbe2d73eb69baa5e30eb2576c  src/engine/gen-v1.js
+4546f293f966019bfd970c92f64a54635eaf935ce8583c66ce44e65627f73f59  src/engine/prng.js
+a3dfa6f948a7f3384ae8109af919adbfee2f11d2745664ecd0446e5fd527354e  src/engine/astro.js
+8e4748dbf0b377d4711a51c2b8a860098affd4c37c8c09998c3c80c5867aef6e  src/engine/tokens-v1.js

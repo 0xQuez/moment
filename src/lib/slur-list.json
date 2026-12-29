@@ -1,0 +1,1585 @@
+{
+  "version": "1.0.0",
+  "license": "MIT (dsojevic/profanity-list) AND CC-BY-4.0 (LDNOOBW)",
+  "source": "https://github.com/dsojevic/profanity-list (en.json, MIT, (c) 2021 David Sojevic) + https://github.com/LDNOOBW/List-of-Dirty-Naughty-Obscene-and-Otherwise-Bad-Words (en, CC-BY-4.0, (c) 2012-2020 Shutterstock, Inc.)",
+  "attribution": "Terms derived from dsojevic/profanity-list (MIT, Copyright (c) 2021 David Sojevic) and LDNOOBW English list (CC-BY-4.0, Copyright (c) 2012-2020 Shutterstock, Inc.). Curated subset: severe slurs, hate speech and extreme profanity only.",
+  "generated": "2026-12-28",
+  "audit": {
+    "count": 156,
+    "normalization": "NFKD then lowercase; strip combining marks and zero-width chars; leet-map 0=o,1=i,3=e,4=a,5=s,7=t,8=b,@=a,$=s,!=i,|=i,+=t; split on non-alphanumerics; collapse 3+ repeated letters",
+    "matching": "exact token match (word boundaries); multi-word terms match consecutive token windows; no substring/partial matching",
+    "excluded_ambiguous_homographs": [
+      "chink",
+      "cracker",
+      "guinea",
+      "mick",
+      "paddy",
+      "spade",
+      "nip",
+      "spook",
+      "hoe",
+      "queer",
+      "pansy",
+      "sissy",
+      "twink",
+      "homo",
+      "swastika"
+    ],
+    "per_term_provenance": {
+      "nigger": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigger",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "racial"
+        ]
+      },
+      "niggers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigger",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "racial"
+        ]
+      },
+      "nigga": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigga",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "niggas": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigga",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "nignog": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigga",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "nig nog": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "nigga",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "coon": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "coon",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "coons": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "coon",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "kike": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "kike",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "kikes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "kike",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spic": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spic",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spics": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spic",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spick": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spic",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spicks": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spic",
+        "match": "partial(-2)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wetback": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wetback",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wetbacks": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wetback",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "beaner": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "beaner",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "beaners": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "beaner",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "gook": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "gook",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "gooks": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "gook",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "darkie": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "darkie",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "darky": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "darkie",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "darkies": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "darkie",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "jigaboo": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "jigaboo",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "jigaboos": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "jigaboo",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "paki": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "paki",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "pakis": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "paki",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "honkey": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "honkey",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "honky": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "honkey",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "honkies": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "honkey",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wigger": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wigger",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wiggers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wigger",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "whigger": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wigger",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "whiggers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wigger",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "golliwog": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "golliwog",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "golliwogs": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "golliwog",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "zipperhead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "zipperhead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "zipperheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "zipperhead",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "slanteye": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "slanteye",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "slanteyes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "slanteye",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "slant eye": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "slanteye",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "raghead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "raghead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "religious"
+        ]
+      },
+      "ragheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "raghead",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "religious"
+        ]
+      },
+      "rag head": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "raghead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "religious"
+        ]
+      },
+      "towelhead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "towelhead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "towelheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "towelhead",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "towel head": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "towelhead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spearchucker": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spearchucker",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "spearchuckers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spearchucker",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "chinaman": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "chinaman",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "chinamen": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "chinaman",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wog": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wog",
+        "match": "exact",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "wogs": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "wog",
+        "match": "partial(-1)",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "kraut": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "kraut",
+        "match": "exact",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "krauts": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "kraut",
+        "match": "partial(-1)",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "jap": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "jap",
+        "match": "exact",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "japs": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "jap",
+        "match": "partial(-1)",
+        "source_severity": 1,
+        "tags": [
+          "racial"
+        ]
+      },
+      "currymuncher": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "curry-muncher",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "currymunchers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "curry-muncher",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "curry muncher": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "curry-muncher",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "pikey": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "pikey",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "pikeys": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "pikey",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "greaseball": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "greaseball",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "greaseballs": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "greaseball",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "eyetie": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "eyetie",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "eyeties": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "eyetie",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "hymie": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "hymie",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "hymies": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "hymie",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "frogeater": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "frogeater",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "frogeaters": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "frogeater",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "buddhahead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "buddhahead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "buddhaheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "buddhahead",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "dune coon": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "dune-coon",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "sand nigger": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "sand-nigger",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "racial"
+        ]
+      },
+      "timber nigger": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "timber-nigger",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "racial"
+        ]
+      },
+      "ching chong": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "ching-chong",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "camel jockey": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "camel-jockey",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "jungle bunny": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "jungle-bunny",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "fag": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fag",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "fags": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fag",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "faggot": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fag",
+        "match": "partial(-3)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "faggots": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "faggot",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "fagot": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fag",
+        "match": "partial(-2)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "fagots": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fag",
+        "match": "partial(-3)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "dyke": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "dyke",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "dykes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "dyke",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "bulldyke": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bulldyke",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "bulldykes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bulldyke",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "tranny": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "tranny",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "trannies": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "tranny",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "trannie": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "tranny",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "shemale": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shemale",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "shemales": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shemale",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "poof": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "poof",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "poofter": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "poof",
+        "match": "partial(-3)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "poofters": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "poof",
+        "match": "inflection of 'poofter'",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "lesbo": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "lesbo",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "lesbos": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "lesbo",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "lezzie": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "lezzie",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "lezzies": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "lezzie",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "batty boy": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "batty-boy",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "battyboy": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "batty-boy",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "fudge packer": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fudge-packer",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "fudgepacker": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fudge-packer",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "carpet muncher": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "carpet-muncher",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "carpetmuncher": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "carpet-muncher",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "muff diver": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "muff-diver",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "muffdiver": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "muff-diver",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "lgbtq"
+        ]
+      },
+      "bitch": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bitch",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "bitches": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bitch",
+        "match": "partial(-2)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "cunt": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "cunt",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "cunts": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "cunt",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "whore": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "whore",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "whores": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "whore",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "slut": {
+        "source": "LDNOOBW/en",
+        "source_id": "slut",
+        "match": "exact",
+        "source_severity": null,
+        "tags": []
+      },
+      "sluts": {
+        "source": "LDNOOBW/en",
+        "source_id": "slut",
+        "match": "inflection of 'slut'",
+        "source_severity": null,
+        "tags": []
+      },
+      "twat": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "twat",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "twats": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "twat",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "retard": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "retard",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "retards": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "retard",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "retarded": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "retard",
+        "match": "partial(-2)",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "spastic": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spastic",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "spastics": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "spastic",
+        "match": "partial(-1)",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuck": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fucks": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fucker": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-2)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckers": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-3)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fucking": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-3)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckin": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-2)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "motherfucker": {
+        "source": "LDNOOBW/en",
+        "source_id": "motherfucker",
+        "match": "exact",
+        "source_severity": null,
+        "tags": []
+      },
+      "motherfuckers": {
+        "source": "LDNOOBW/en",
+        "source_id": "motherfucker",
+        "match": "inflection of 'motherfucker'",
+        "source_severity": null,
+        "tags": []
+      },
+      "asshole": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "arsehole",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "assholes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "arsehole",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "arsehole": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "arsehole",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "arseholes": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "arsehole",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "shit": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shit",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "shitty": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shit",
+        "match": "partial(-2)",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "shithead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shithead",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "shitheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "shithead",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "bullshit": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bullshit",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "piece of shit": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "piece-of-shit",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "general"
+        ]
+      },
+      "bastard": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bastard",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "bastards": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "bastard",
+        "match": "partial(-1)",
+        "source_severity": 3,
+        "tags": [
+          "general"
+        ]
+      },
+      "clusterfuck": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "clusterfuck",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckwit": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-3)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckwits": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuckwit",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckwad": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuck",
+        "match": "partial(-3)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckwads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuckwad",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fucktard": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fucktard",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fucktards": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fucktard",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckhead": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuckhead",
+        "match": "exact",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "fuckheads": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "fuckhead",
+        "match": "partial(-1)",
+        "source_severity": 4,
+        "tags": [
+          "general"
+        ]
+      },
+      "white power": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "white power",
+        "match": "exact",
+        "source_severity": 3,
+        "tags": [
+          "racial"
+        ]
+      },
+      "neonazi": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "neonazi",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "neo nazi": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "neonazi",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      },
+      "neo-nazi": {
+        "source": "dsojevic/profanity-list",
+        "source_id": "neonazi",
+        "match": "exact",
+        "source_severity": 2,
+        "tags": [
+          "racial"
+        ]
+      }
+    }
+  },
+  "terms": [
+    "arsehole",
+    "arseholes",
+    "asshole",
+    "assholes",
+    "bastard",
+    "bastards",
+    "batty boy",
+    "battyboy",
+    "beaner",
+    "beaners",
+    "bitch",
+    "bitches",
+    "buddhahead",
+    "buddhaheads",
+    "bulldyke",
+    "bulldykes",
+    "bullshit",
+    "camel jockey",
+    "carpet muncher",
+    "carpetmuncher",
+    "chinaman",
+    "chinamen",
+    "ching chong",
+    "clusterfuck",
+    "coon",
+    "coons",
+    "cunt",
+    "cunts",
+    "curry muncher",
+    "currymuncher",
+    "currymunchers",
+    "darkie",
+    "darkies",
+    "darky",
+    "dune coon",
+    "dyke",
+    "dykes",
+    "eyetie",
+    "eyeties",
+    "fag",
+    "faggot",
+    "faggots",
+    "fagot",
+    "fagots",
+    "fags",
+    "frogeater",
+    "frogeaters",
+    "fuck",
+    "fucker",
+    "fuckers",
+    "fuckhead",
+    "fuckheads",
+    "fuckin",
+    "fucking",
+    "fucks",
+    "fucktard",
+    "fucktards",
+    "fuckwad",
+    "fuckwads",
+    "fuckwit",
+    "fuckwits",
+    "fudge packer",
+    "fudgepacker",
+    "golliwog",
+    "golliwogs",
+    "gook",
+    "gooks",
+    "greaseball",
+    "greaseballs",
+    "honkey",
+    "honkies",
+    "honky",
+    "hymie",
+    "hymies",
+    "jap",
+    "japs",
+    "jigaboo",
+    "jigaboos",
+    "jungle bunny",
+    "kike",
+    "kikes",
+    "kraut",
+    "krauts",
+    "lesbo",
+    "lesbos",
+    "lezzie",
+    "lezzies",
+    "motherfucker",
+    "motherfuckers",
+    "muff diver",
+    "muffdiver",
+    "neo nazi",
+    "neo-nazi",
+    "neonazi",
+    "nig nog",
+    "nigga",
+    "niggas",
+    "nigger",
+    "niggers",
+    "nignog",
+    "paki",
+    "pakis",
+    "piece of shit",
+    "pikey",
+    "pikeys",
+    "poof",
+    "poofter",
+    "poofters",
+    "rag head",
+    "raghead",
+    "ragheads",
+    "retard",
+    "retarded",
+    "retards",
+    "sand nigger",
+    "shemale",
+    "shemales",
+    "shit",
+    "shithead",
+    "shitheads",
+    "shitty",
+    "slant eye",
+    "slanteye",
+    "slanteyes",
+    "slut",
+    "sluts",
+    "spastic",
+    "spastics",
+    "spearchucker",
+    "spearchuckers",
+    "spic",
+    "spick",
+    "spicks",
+    "spics",
+    "timber nigger",
+    "towel head",
+    "towelhead",
+    "towelheads",
+    "trannie",
+    "trannies",
+    "tranny",
+    "twat",
+    "twats",
+    "wetback",
+    "wetbacks",
+    "whigger",
+    "whiggers",
+    "white power",
+    "whore",
+    "whores",
+    "wigger",
+    "wiggers",
+    "wog",
+    "wogs",
+    "zipperhead",
+    "zipperheads"
+  ]
+}

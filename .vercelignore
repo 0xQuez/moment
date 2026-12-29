@@ -1,0 +1,8 @@
+# Moment — files Vercel must never receive in a deployment upload.
+# `.env.local` is the local dev file (it also carries the CLI's VERCEL_OIDC_TOKEN); Production env
+# vars come from the project settings, never from this file.
+.env.local
+.env*.local
+test-results
+playwright-report
+.next
