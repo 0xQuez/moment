@@ -6,12 +6,14 @@
 // on the board; the global mute control sits on the right. `/` keeps its own inline header.
 
 import Link from 'next/link';
+import type { MouseEvent } from 'react';
 
 import { AudioToggle } from '@/components/AudioToggle';
 
 interface SiteHeaderProps {
   muted: boolean;
-  onToggleMute: () => void;
+  /** Receives the click event so the toggle can tell a real click from a script-dispatched one. */
+  onToggleMute: (event: MouseEvent<HTMLButtonElement>) => void;
   current?: 'board' | null;
 }
 

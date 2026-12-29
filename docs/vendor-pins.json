@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generatedBy": "scripts/sync-vendor.mjs",
-  "note": "Browser bundles are copied byte-for-byte from node_modules. Never hand-edit a vendor file and never load a library from a URL.",
+  "note": "Vendored browser bundles come from the exact pinned node_modules versions. Unpatched bundles are copied byte-for-byte; patched ones differ only where a file under vendor-patches/ says so. Never hand-edit a vendor file and never load a library from a URL.",
   "libraries": {
     "p5": {
       "package": "p5",
@@ -10,10 +10,16 @@
       "licenseFile": "public/vendor/p5.LICENSE.txt",
       "source": "node_modules/p5/lib/p5.min.js",
       "vendor": "public/vendor/p5.min.js",
-      "sha256": "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2",
-      "bytes": 1066050,
+      "sha256": "83dab493f1dbe15d4115bc1b6f35421e424079d9808717d868d064d0df68334c",
+      "bytes": 1065520,
       "browserGlobal": "p5",
-      "appScriptTag": "<script src=\"/vendor/p5.min.js\">"
+      "appScriptTag": "<script src=\"/vendor/p5.min.js\">",
+      "upstreamSha256": "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2",
+      "patch": {
+        "file": "vendor-patches/p5-2.4.0-disable-runtime-translations.json",
+        "upstreamSha256": "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2",
+        "description": "Disables p5 2.4.0's runtime i18n loader. Upstream evaluates a translation promise that fetches ./<language>.json and then a jsDelivr-hosted translation file whenever localStorage has no cached entry; with storage blocked (private mode, disabled cookies, sandboxed iframes) it issues a third-party request. Moment allows zero remote requests, so the loader is replaced with an already-resolved promise and p5 keeps its built-in English message table. No other bytes are changed."
+      }
     },
     "tone": {
       "package": "tone",

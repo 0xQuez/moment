@@ -17,7 +17,12 @@ const PINS = [
     key: 'p5',
     pkg: 'p5',
     version: '2.4.0',
+    // Upstream bytes (node_modules) and the vendored, patched bytes are pinned separately.
     sha256: '52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2',
+    // p5 2.4.0 fetches a translation file from a public host at bundle evaluation when
+    // localStorage has no cached entry. The patch disables that loader; see vendor-patches/.
+    patch: 'vendor-patches/p5-2.4.0-disable-runtime-translations.json',
+    vendorSha256: '83dab493f1dbe15d4115bc1b6f35421e424079d9808717d868d064d0df68334c',
     source: 'node_modules/p5/lib/p5.min.js',
     vendor: 'public/vendor/p5.min.js',
     license: { id: 'LGPL-2.1', source: 'node_modules/p5/license.txt', vendor: 'public/vendor/p5.LICENSE.txt' },
@@ -39,10 +44,28 @@ function sha256(path) {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
+function sha256Text(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Applies a pinned, documented patch to an upstream bundle. Every patch is a JSON file with the
+ * exact `oldText` and `newText`; the replacement must match once and the resulting bytes must
+ * equal the pinned `vendorSha256`, so a bundle can never be hand-edited or drift silently.
+ */
+function applyPatch(text, patchPath) {
+  const patch = JSON.parse(readFileSync(join(ROOT, patchPath), 'utf8'));
+  const occurrences = text.split(patch.oldText).length - 1;
+  if (occurrences !== 1) {
+    throw new Error(`${patchPath}: patch target matched ${occurrences} times (expected exactly 1)`);
+  }
+  return { patched: text.replace(patch.oldText, patch.newText), patch };
+}
+
 const out = {
   schemaVersion: 1,
   generatedBy: 'scripts/sync-vendor.mjs',
-  note: 'Browser bundles are copied byte-for-byte from node_modules. Never hand-edit a vendor file and never load a library from a URL.',
+  note: 'Vendored browser bundles come from the exact pinned node_modules versions. Unpatched bundles are copied byte-for-byte; patched ones differ only where a file under vendor-patches/ says so. Never hand-edit a vendor file and never load a library from a URL.',
   libraries: {},
 };
 
@@ -67,12 +90,38 @@ for (const pin of PINS) {
     continue;
   }
 
+  let vendorBytes;
+  let patchInfo = null;
+  if (pin.patch) {
+    try {
+      const { patched, patch } = applyPatch(readFileSync(sourceAbs, 'utf8'), pin.patch);
+      vendorBytes = Buffer.from(patched, 'utf8');
+      patchInfo = {
+        file: pin.patch,
+        upstreamSha256: patch.upstreamSha256,
+        description: patch.description,
+      };
+    } catch (error) {
+      console.error(`FAIL ${pin.pkg}: ${error instanceof Error ? error.message : String(error)}`);
+      failed = true;
+      continue;
+    }
+    const patchedSha = sha256Text(vendorBytes.toString('utf8'));
+    if (patchedSha !== pin.vendorSha256) {
+      console.error(`FAIL ${pin.pkg}: patched sha256 ${patchedSha} != pinned ${pin.vendorSha256}`);
+      failed = true;
+      continue;
+    }
+  } else {
+    vendorBytes = readFileSync(sourceAbs);
+  }
+
   mkdirSync(dirname(vendorAbs), { recursive: true });
-  copyFileSync(sourceAbs, vendorAbs);
+  writeFileSync(vendorAbs, vendorBytes);
 
   const vendorSha = sha256(vendorAbs);
-  if (vendorSha !== pin.sha256) {
-    console.error(`FAIL ${pin.pkg}: vendor sha256 ${vendorSha} != pinned ${pin.sha256}`);
+  if (vendorBytes.length === 0 || vendorSha !== (pin.vendorSha256 ?? pin.sha256)) {
+    console.error(`FAIL ${pin.pkg}: vendor sha256 ${vendorSha} != pinned ${pin.vendorSha256 ?? pin.sha256}`);
     failed = true;
     continue;
   }
@@ -90,9 +139,10 @@ for (const pin of PINS) {
     bytes: statSync(vendorAbs).size,
     browserGlobal: pin.browserGlobal,
     appScriptTag: `<script src="/${pin.vendor.replace(/^public\//, '')}">`,
+    ...(patchInfo ? { upstreamSha256: pin.sha256, patch: patchInfo } : {}),
   };
 
-  console.log(`ok ${pin.vendor} ${pin.version} ${vendorSha} ${statSync(vendorAbs).size}B`);
+  console.log(`ok ${pin.vendor} ${pin.version} ${vendorSha} ${statSync(vendorAbs).size}B${patchInfo ? ' (patched)' : ''}`);
 }
 
 if (failed) process.exit(1);

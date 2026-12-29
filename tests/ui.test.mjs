@@ -5,7 +5,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,8 +21,8 @@ import {
   estimateDataUrlBytes,
   roundSnapshotTime,
 } from '../src/lib/snapshot.ts';
-import { P5_VERSION } from '../src/lib/vendor-client.ts';
 import { createCathedralAudio } from '../src/audio/cathedral.js';
+import { DIAGNOSTIC_GETTERS, DIAGNOSTICS_GLOBAL } from '../src/audio/diagnostics.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
@@ -105,11 +106,47 @@ test('design tokens: every ui.color and rare-trait badge value in globals.css ma
   assert.equal(cssVar('ease'), tokens.ui.motion.easeOut.toLowerCase());
 });
 
-test('pins: the p5 i18n cache key uses the exact pinned p5 version', () => {
+test('pins: the vendored p5 build is the pinned upstream bytes plus the documented i18n patch, with no remote translation fetch', () => {
   const pins = JSON.parse(read('docs/vendor-pins.json'));
-  assert.equal(P5_VERSION, pins.libraries.p5.version);
-  // p5 2.x keys its translation cache by `${navigator.language}-${p5.version}`.
-  assert.match(read('src/lib/vendor-client.ts'), /`\$\{navigator\.language\}-\$\{P5_VERSION\}`/);
+  const pin = pins.libraries.p5;
+
+  // The pinned vendored bytes are what the browser loads.
+  const vendorBytes = readFileSync(join(ROOT, pin.vendor));
+  const vendorText = vendorBytes.toString('utf8');
+  assert.equal(
+    createHash('sha256').update(vendorBytes).digest('hex'),
+    pin.sha256,
+    'public/vendor/p5.min.js drifted from docs/vendor-pins.json — run npm run sync-vendor',
+  );
+  assert.equal(vendorBytes.length, pin.bytes);
+
+  // It is exactly the upstream file with one documented patch applied.
+  assert.ok(pin.patch, 'the p5 pin must record its patch');
+  assert.equal(pin.upstreamSha256, pin.patch.upstreamSha256);
+  const patch = JSON.parse(read(pin.patch.file));
+  assert.equal(patch.package, 'p5');
+  assert.equal(patch.version, pin.version);
+  const upstreamText = readFileSync(join(ROOT, 'node_modules/p5/lib/p5.min.js'), 'utf8');
+  assert.equal(
+    createHash('sha256').update(upstreamText, 'utf8').digest('hex'),
+    pin.upstreamSha256,
+    'node_modules/p5/lib/p5.min.js is not the pinned upstream build',
+  );
+  assert.equal(upstreamText.split(patch.oldText).length - 1, 1, 'the patch target must match upstream exactly once');
+  assert.equal(
+    upstreamText.replace(patch.oldText, patch.newText),
+    vendorText,
+    'the vendored p5 must be upstream + the patch, nothing else',
+  );
+
+  // The loader that fetched a hosted translation JSON is gone, so p5 cannot make that request
+  // on any storage state (private mode, blocked cookies, sandboxed frame).
+  assert.equal(/extracted\.json/.test(vendorText), false, 'the bundled i18n fallback fetch is still present');
+  assert.equal(/\/translations\//.test(vendorText), false, 'the bundled i18n translation path is still present');
+
+  // The app no longer primes browser storage for p5: the bundle's behaviour cannot depend on it.
+  const client = read('src/lib/vendor-client.ts');
+  assert.equal(/localStorage/.test(client), false, 'vendor-client.ts must not depend on localStorage');
 });
 
 test('audio: the cathedral module imports in Node without touching window and exposes its controller', () => {
@@ -154,4 +191,75 @@ test('audio: the controller reads every lever from recipe.audio', () => {
   }
   assert.ok(source.includes('pointerdown') && source.includes('keydown'), 'first-gesture unlock must listen to pointerdown + keydown');
   assert.ok(source.includes('Tone.Reverb') || source.includes('new T.Reverb'), 'the long reverb must be a procedurally generated Tone.Reverb');
+});
+
+// ---------- the browser diagnostics handle is read-only everywhere ----------
+
+test('audio: the published diagnostics handle is the read-only facade, and nothing else writes it', () => {
+  // The facade's allowlist is exactly the observational getters — no setter, no mutator.
+  assert.deepEqual([...DIAGNOSTIC_GETTERS].sort(), [
+    'getActivation',
+    'getDrumsOn',
+    'getLane',
+    'getLevel',
+    'getRumbleLevel',
+    'getState',
+    'hasPendingIntent',
+  ]);
+  for (const name of DIAGNOSTIC_GETTERS) {
+    assert.match(name, /^(get|has)[A-Z]/, `${name} is not an observational getter`);
+  }
+  for (const mutator of [
+    'startFromGesture',
+    'attachGestureUnlock',
+    'notifyToneReady',
+    'holdSilent',
+    'updateRecipe',
+    'setMuted',
+    'setDrumsOn',
+    'freezeDrums',
+    'resetDrumsGate',
+    'dispose',
+  ]) {
+    assert.equal(DIAGNOSTIC_GETTERS.includes(mutator), false, `${mutator} must never be published`);
+  }
+
+  // Only the diagnostics module may name the global: every publication site goes through it, so
+  // the raw controller (startFromGesture / holdSilent / dispose / ...) never reaches the page.
+  const named = [];
+  const walk = (rel) => {
+    for (const entry of readdirSync(join(ROOT, rel), { withFileTypes: true })) {
+      const child = `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(child);
+      else if (/\.(ts|tsx|js|mjs)$/.test(entry.name) && read(child).includes(DIAGNOSTICS_GLOBAL)) named.push(child);
+    }
+  };
+  walk('src');
+  assert.deepEqual(named, ['src/audio/diagnostics.js'], 'no other source file may name the diagnostics global');
+
+  const home = read('src/app/page.tsx');
+  const replay = read('src/components/ReplayPlayer.tsx');
+  assert.equal(
+    home.includes('publishAudioDiagnostics('),
+    true,
+    'page.tsx must publish the read-only facade',
+  );
+  assert.equal(
+    (replay.match(/publishDiagnostics\(audio\)/g) ?? []).length,
+    2,
+    'ReplayPlayer must publish the read-only facade at both score-creation sites (tap prime + retry)',
+  );
+  for (const [name, source] of [
+    ['page.tsx', home],
+    ['ReplayPlayer.tsx', replay],
+  ]) {
+    assert.equal(/__MOMENT_AUDIO__/.test(source), false, `${name} must not touch the global itself`);
+    assert.equal(/__MOMENT_AUDIO__\s*=/.test(source), false, `${name} must not assign a controller to the global`);
+  }
+
+  // The review's failing check, spelled out: the raw controller publication is gone everywhere.
+  const rawPublication = /\.\s*__MOMENT_AUDIO__\s*=\s*(audio|controller)\b/;
+  for (const rel of ['src/app/page.tsx', 'src/components/ReplayPlayer.tsx', 'src/components/MomentDetail.tsx']) {
+    assert.equal(rawPublication.test(read(rel)), false, `${rel} still publishes a controller`);
+  }
 });

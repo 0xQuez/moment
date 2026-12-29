@@ -9,29 +9,33 @@
 // in the browser — nothing is re-fetched (no weather, no geo headers, no clock).
 
 import Link from 'next/link';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { ExplanationEditor } from '@/components/ExplanationEditor';
 import { OwnershipStamp } from '@/components/OwnershipStamp';
 import { RareBadges } from '@/components/RareBadges';
-import { ReplayPlayer } from '@/components/ReplayPlayer';
+import { ReplayPlayer, type ReplayPlayerHandle } from '@/components/ReplayPlayer';
 import { ReportButton } from '@/components/ReportButton';
 import { SiteHeader } from '@/components/SiteHeader';
 import { VendorScripts } from '@/components/VendorScripts';
 import { useMutedPreference } from '@/lib/use-muted';
-import type { ExplanationRow, PublicMoment } from '@/lib/types';
+import { isTrustedInput } from '@/lib/trusted-input';
+import type { ExplanationRow, PublicMoment, SoundExplanation } from '@/lib/types';
 
 interface MomentDetailProps {
   moment: PublicMoment;
-  /** The ten stored explanation rows, computed on the server from this moment's generator version. */
+  /** The stored explanation rows, computed on the server from this moment's generator version. */
   explanations: ExplanationRow[] | null;
+  /** v1.1.0 sound row (lane + weights); null on v1.0.0 records. */
+  sound?: SoundExplanation | null;
 }
 
-export function MomentDetail({ moment, explanations }: MomentDetailProps) {
+export function MomentDetail({ moment, explanations, sound = null }: MomentDetailProps) {
   const [muted, toggleMute] = useMutedPreference();
   const [playing, setPlaying] = useState(false);
   const [hiddenNow, setHiddenNow] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const replayRef = useRef<ReplayPlayerHandle | null>(null);
 
   const copyShareLink = useCallback(async () => {
     const url = typeof window === 'undefined' ? '' : window.location.href;
@@ -77,6 +81,7 @@ export function MomentDetail({ moment, explanations }: MomentDetailProps) {
           </div>
 
           <ReplayPlayer
+            ref={replayRef}
             moment={moment}
             variant="detail"
             playing={playing}
@@ -94,7 +99,15 @@ export function MomentDetail({ moment, explanations }: MomentDetailProps) {
                 className="text-button"
                 aria-pressed={playing}
                 data-live-replay="1"
-                onClick={() => setPlaying((current) => !current)}
+                onClick={(event) => {
+                  // Only a real click is a gesture: a script-dispatched click changes nothing and
+                  // starts no audio (src/lib/trusted-input.ts).
+                  if (!isTrustedInput(event)) return;
+                  // The tap is the autoplay gesture: prime the score before `playing` flips so the
+                  // audio context resumes inside this trusted event path, not after the gate waits.
+                  if (!playing) replayRef.current?.primeFromTap();
+                  setPlaying((current) => !current);
+                }}
               >
                 {playing ? 'Stop live replay' : 'Play live replay'}
               </button>
@@ -112,6 +125,7 @@ export function MomentDetail({ moment, explanations }: MomentDetailProps) {
 
           <ExplanationEditor
             explanations={explanations}
+            sound={sound}
             mode="summary"
             message={moment.raw_inputs.message}
             summaryHeading="visible"

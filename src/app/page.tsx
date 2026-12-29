@@ -8,7 +8,9 @@
 //
 // Ready: the reveal runs (canvas 0 -> .45 over 280 ms, then -> 1 while the record scales to .87
 // and fades over 680 ms); at 960 ms the canvas starts advancing from t=0 and the controls below
-// the field fade in over 640 ms. The first trusted gesture (typing counts) unlocks the score.
+// the field fade in over 640 ms. The first trusted gesture (typing counts) unlocks the score —
+// including one made before the client chunks arrive: an inline bootstrap from the HTML records
+// it and unlocks a context, and `attachGestureUnlock()` adopts both (src/lib/first-gesture.js).
 //
 // Editing the message rebuilds the recipe on every committed change: the canvas repaints on the
 // next frame and the score slews over 160 ms. Posting captures the exact frame + `snapshot_t`,
@@ -16,8 +18,10 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
 
-import { createCathedralAudio } from '@/audio/cathedral.js';
+import { publishAudioDiagnostics } from '@/audio/diagnostics.js';
+import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { AudioToggle } from '@/components/AudioToggle';
 import { ClockSlider } from '@/components/ClockSlider';
 import { ExplanationEditor } from '@/components/ExplanationEditor';
@@ -27,10 +31,15 @@ import { RareBadges } from '@/components/RareBadges';
 import { VendorScripts } from '@/components/VendorScripts';
 import { VinylLoader, type LoaderStatus } from '@/components/VinylLoader';
 import { YourMomentsStrip } from '@/components/YourMomentsStrip';
-import { buildRecipe } from '@/engine/gen-v1.js';
+import { buildRecipe } from '@/engine/gen-v1.1.js';
 import { LATEST_GENERATOR_VERSION } from '@/engine/registry.js';
+import { DEFAULT_DWELL_THRESHOLD_SEC } from '@/engine/sound-v2.js';
 import { wrapHours } from '@/lib/clock';
+import { detectDeviceType, type DeviceType } from '@/lib/device';
+import { firstGestureBootstrapScript } from '@/lib/first-gesture';
 import { readMutedPreference, writeMutedPreference } from '@/lib/prefs';
+import { isTrustedInput } from '@/lib/trusted-input';
+import { loadVendor } from '@/lib/vendor-client';
 import {
   MESSAGE_MAX_CODE_POINTS,
   RhythmRecorder,
@@ -38,7 +47,15 @@ import {
   normalizeMessageText,
   trimmedCodePointCount,
 } from '@/lib/rhythm';
-import type { ExplanationRow, PublicMoment, Recipe, Rhythm, WorldResponse, YourMoment } from '@/lib/types';
+import type {
+  ExplanationRow,
+  PublicMoment,
+  Recipe,
+  Rhythm,
+  SoundExplanation,
+  WorldResponse,
+  YourMoment,
+} from '@/lib/types';
 
 type LoadState = 'loading' | 'slow' | 'error' | 'ready';
 type Stage = 0 | 1 | 2 | 3;
@@ -109,7 +126,7 @@ export default function Page() {
   const messageRef = useRef<HTMLTextAreaElement | null>(null);
   const postButtonRef = useRef<HTMLButtonElement | null>(null);
   const postedHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const audioRef = useRef<ReturnType<typeof createCathedralAudio> | null>(null);
+  const audioRef = useRef<ReturnType<typeof createVinylBarAudio> | null>(null);
   const recorderRef = useRef<RhythmRecorder | null>(null);
   const requestRef = useRef(0);
   const lastCommittedRef = useRef<string | null>(null);
@@ -117,6 +134,11 @@ export default function Page() {
   const focusPostedHeadingRef = useRef(false);
   const revealStartedRef = useRef(false);
   const revealTimersRef = useRef<number[]>([]);
+  /** `performance.now()` when the reveal began — the dwell clock (PLAN "time spent", v1.1.0). */
+  const revealStartedAtRef = useRef<number | null>(null);
+  const dwellTimerRef = useRef<number | null>(null);
+  /** `performance.now()` when drums are due (reveal start + threshold), for resuming a draft. */
+  const dwellDeadlineAtRef = useRef<number | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>('loading');
@@ -124,6 +146,7 @@ export default function Page() {
   const [yourMoments, setYourMoments] = useState<YourMoment[]>([]);
   const [message, setMessage] = useState('');
   const [rhythm, setRhythm] = useState<Rhythm | null>(null);
+  const [deviceType, setDeviceType] = useState<DeviceType>('desktop');
   const [visualReady, setVisualReady] = useState(false);
   const [stage, setStage] = useState<Stage>(0);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -139,16 +162,36 @@ export default function Page() {
   // ---------- score: created once, unlocked by the first trusted gesture ----------
 
   useEffect(() => {
-    const audio = createCathedralAudio();
+    // The score listens for the first trusted gesture at once and reads the canvas's painted time
+    // for the storm swell, so audio and art share one timeline. A gesture already made before this
+    // effect ran (the SSR field answered it while the chunks loaded) is taken over here, with the
+    // context the inline bootstrap unlocked inside that gesture.
+    const audio = createVinylBarAudio({
+      getTimelineSeconds: () => canvasRef.current?.getTimeSeconds() ?? 0,
+    });
     audioRef.current = audio;
     audio.attachGestureUnlock();
-    // Debug handle for automated checks (state only; nothing on this object makes sound).
-    (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
+    // A gesture recorded while the Tone bundle was still loading is retried when it arrives.
+    loadVendor('Tone')
+      .then(() => audio.notifyToneReady())
+      .catch(() => {
+        // Audio failure alone never prevents the art from being revealed or posted.
+      });
+    // Diagnostics handle for the headless checks: the read-only facade (observational getters
+    // only — never the controller, so nothing on it can start, gate, mute or dispose the score).
+    const releaseDiagnostics = publishAudioDiagnostics(audio);
     return () => {
       audioRef.current = null;
-      delete (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__;
+      // Identity-checked: a later player's handle is left alone (src/audio/diagnostics.js).
+      releaseDiagnostics();
       audio.dispose();
     };
+  }, []);
+
+  // Device type: one of the eleven sound-lane inputs (v1.1.0). Detected after mount so the
+  // server-rendered explanation row never disagrees with the first client render.
+  useEffect(() => {
+    setDeviceType(detectDeviceType());
   }, []);
 
   // Remembered mute preference: `moment_muted` ("true" / "false"), default false.
@@ -232,15 +275,70 @@ export default function Page() {
       local_time_label: active ? clockLabel24(clockTest.hour) : w.local_time_label,
       message,
       rhythm: rhythm ?? neutralRhythm(),
+      device_type: deviceType,
+      dwell_threshold_sec: DEFAULT_DWELL_THRESHOLD_SEC,
+      // The draft has not been posted yet: dwell only advances in the live page (and is stored at
+      // posting time). Replaying a posted moment uses the stored value instead.
+      dwell_sec: 0,
     };
-  }, [world, message, rhythm, clockTest]);
+  }, [world, message, rhythm, clockTest, deviceType]);
 
   const recipe: Recipe | null = useMemo(() => (draftInputs ? buildRecipe(draftInputs) : null), [draftInputs]);
 
-  // Keep the score's parameters in step with the live recipe (typing, rhythm, clock test).
+  // Once posted, the saved record (`raw_inputs`, including its dwell_sec) is the recipe the
+  // confirmation shows and the score plays; before that the live draft is. Both the score and the
+  // explanation rows read `activeRecipe`, so the confirmation can never drift from the record.
+  const frozenMoment = post.status === 'posted' ? post.posted : undefined;
+  const frozenRecipe: Recipe | null = useMemo(
+    () => (frozenMoment ? buildRecipe(frozenMoment.raw_inputs) : null),
+    [frozenMoment],
+  );
+  const activeRecipe: Recipe | null = frozenRecipe ?? recipe;
+
+  // Keep the score's parameters in step with the active recipe (typing, rhythm, clock test, and
+  // the frozen record's stored dwell gate after posting).
   useEffect(() => {
-    audioRef.current?.updateRecipe(recipe);
-  }, [recipe]);
+    audioRef.current?.updateRecipe(activeRecipe);
+  }, [activeRecipe]);
+
+  // ---------- the live dwell clock (drums only; v1.1.0) ----------
+
+  const clearDwellTimer = useCallback(() => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+  }, []);
+
+  /** Open the drum gate once, `delayMs` from now. The lane, chords and seed never move. */
+  const armDwellTimer = useCallback(
+    (delayMs: number) => {
+      clearDwellTimer();
+      dwellTimerRef.current = window.setTimeout(() => {
+        dwellTimerRef.current = null;
+        audioRef.current?.setDrumsOn(true);
+        setAnnouncement('Drums are in.');
+      }, Math.max(0, delayMs));
+    },
+    [clearDwellTimer],
+  );
+
+  /**
+   * A failed save put the draft back on its live clock: the timer stopped at the Post click, so
+   * resume it for whatever is left of the threshold (opening the gate now if it already passed).
+   */
+  const resumeDwellClock = useCallback(() => {
+    const deadline = dwellDeadlineAtRef.current;
+    if (deadline === null) return;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      clearDwellTimer();
+      audioRef.current?.setDrumsOn(true);
+      setAnnouncement('Drums are in.');
+      return;
+    }
+    armDwellTimer(remaining);
+  }, [armDwellTimer, clearDwellTimer]);
 
   // ---------- reveal: world + first painted frame -> 280 ms veil, 680 ms fade, then t advances ----------
 
@@ -250,6 +348,13 @@ export default function Page() {
     if (loadState !== 'ready' || !visualReady || !hasWorld) return;
     revealStartedRef.current = true;
     setAnnouncement('Your moment is ready.');
+
+    // The dwell clock starts at the reveal: 20 s later the drum layer fades in (v1.1.0). It only
+    // opens the drum gate — the lane, the chords and the seed never move.
+    revealStartedAtRef.current = performance.now();
+    dwellDeadlineAtRef.current = revealStartedAtRef.current + DEFAULT_DWELL_THRESHOLD_SEC * 1000;
+    armDwellTimer(DEFAULT_DWELL_THRESHOLD_SEC * 1000);
+
     if (reducedMotion) {
       setStage(3);
       return;
@@ -259,14 +364,15 @@ export default function Page() {
       window.setTimeout(() => setStage(2), REVEAL_VEIL_MS),
       window.setTimeout(() => setStage(3), REVEAL_FADE_MS),
     ];
-  }, [loadState, visualReady, hasWorld, reducedMotion]);
+  }, [loadState, visualReady, hasWorld, reducedMotion, armDwellTimer]);
 
   useEffect(
     () => () => {
       revealTimersRef.current.forEach((id) => window.clearTimeout(id));
       revealTimersRef.current = [];
+      clearDwellTimer();
     },
-    [],
+    [clearDwellTimer],
   );
 
   // Focus lands on the posted heading only when focus was inside the submitting form.
@@ -320,7 +426,10 @@ export default function Page() {
 
   // ---------- mute ----------
 
-  const handleToggleMute = useCallback(() => {
+  const handleToggleMute = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    // Only a real click may unlock the score: a script-dispatched click is not a gesture, so it
+    // neither flips the mute preference nor starts audio (src/lib/trusted-input.ts).
+    if (!isTrustedInput(event)) return;
     setMuted((current) => {
       const next = !current;
       writeMutedPreference(next);
@@ -367,13 +476,6 @@ export default function Page() {
 
   // ---------- posting ----------
 
-  const frozenMoment = post.status === 'posted' ? post.posted : undefined;
-  const frozenRecipe: Recipe | null = useMemo(
-    () => (frozenMoment ? buildRecipe(frozenMoment.raw_inputs) : null),
-    [frozenMoment],
-  );
-  const activeRecipe: Recipe | null = frozenRecipe ?? recipe;
-
   const trimmedCount = trimmedCodePointCount(message);
   const overLimit = trimmedCount > MESSAGE_MAX_CODE_POINTS;
   const messageValid = trimmedCount >= 1 && !overLimit;
@@ -398,6 +500,10 @@ export default function Page() {
 
     const w = world.world_inputs;
     const text = normalizeMessageText(message).trim();
+    // Time on the page before posting, in seconds, to the millisecond — stored with the moment so
+    // replay rebuilds the same drum timeline. The reveal started the clock.
+    const dwellStartedAt = revealStartedAtRef.current;
+    const dwellSec = dwellStartedAt === null ? 0 : Math.max(0, Math.round((performance.now() - dwellStartedAt) * 1000) / 1e6);
     const raw_inputs = {
       time_of_day: w.time_of_day,
       local_time_label: w.local_time_label,
@@ -418,10 +524,20 @@ export default function Page() {
       season: w.season,
       rare_flags: w.rare_flags,
       snapshot_t: capture.snapshot_t,
+      device_type: deviceType,
+      dwell_threshold_sec: DEFAULT_DWELL_THRESHOLD_SEC,
+      dwell_sec: dwellSec,
     };
 
     const active = typeof document === 'undefined' ? null : document.activeElement;
     const focusWasInForm = active === messageRef.current || active === postButtonRef.current;
+
+    // Captured at this click: the recipe the saved record will carry, its effective drum gate
+    // included. The live dwell timer stops here — if the 201 lands after the 20 s threshold, the
+    // confirmation must still sound the way the record does, not the way the draft timer would.
+    const savedRecipe = buildRecipe(raw_inputs);
+    const savedDrumsOn = !!(savedRecipe.sound && savedRecipe.sound.dwell && savedRecipe.sound.dwell.drumsOn);
+    clearDwellTimer();
 
     setPost({ status: 'submitting' });
     try {
@@ -442,6 +558,12 @@ export default function Page() {
 
       if (response.status === 201 && payload && payload.moment) {
         const moment = payload.moment;
+        // The confirmation plays the record captured at the click: the same raw_inputs the
+        // server stored, with the gate captured at the click pinned (`savedDrumsOn`). The live
+        // dwell timer is already cleared, so a 201 that lands after the 20 s threshold cannot let
+        // the confirmation gain drums the saved record does not have.
+        audioRef.current?.updateRecipe(savedRecipe);
+        audioRef.current?.freezeDrums(savedDrumsOn);
         focusPostedHeadingRef.current = focusWasInForm;
         setPost({ status: 'posted', posted: moment, snapshotDataUrl: capture.snapshot_data_url });
         setYourMoments((list) => (list.some((item) => item.id === moment.id) ? list : [toYourMoment(moment), ...list]));
@@ -449,15 +571,18 @@ export default function Page() {
         return;
       }
 
+      // The draft is still a draft: put it back on its live dwell clock.
+      resumeDwellClock();
       const code = payload && typeof payload.code === 'string' ? payload.code : undefined;
       setPost({ status: 'error', error: postErrorCopy(code, response.status) });
       if (code === 'LINK_BLOCKED' || code === 'SLUR_BLOCKED') {
         messageRef.current?.focus();
       }
     } catch {
+      resumeDwellClock();
       setPost({ status: 'error', error: 'Your moment wasn’t posted. Try again.' });
     }
-  }, [canPost, world, message, rhythm, activeRecipe]);
+  }, [canPost, world, message, rhythm, activeRecipe, deviceType, clearDwellTimer, resumeDwellClock]);
 
   // ---------- derived view state ----------
 
@@ -466,6 +591,7 @@ export default function Page() {
   const canvasPaused = !stageDone || motionPaused;
   const canvasFixedTime = frozenMoment ? frozenMoment.raw_inputs.snapshot_t : null;
   const explanations = (activeRecipe?.explanations as ExplanationRow[] | undefined) ?? null;
+  const soundExplanation = (activeRecipe?.soundExplanation as SoundExplanation | undefined) ?? null;
   const rareFlags = activeRecipe?.rareTraits ?? null;
   const weatherFallback = world?.world_inputs.weather_source === 'fallback';
   const revealed = stageDone;
@@ -473,11 +599,15 @@ export default function Page() {
   const handleRetry = useCallback(() => {
     revealTimersRef.current.forEach((id) => window.clearTimeout(id));
     revealTimersRef.current = [];
+    clearDwellTimer();
+    revealStartedAtRef.current = null;
+    dwellDeadlineAtRef.current = null;
+    audioRef.current?.resetDrumsGate();
     revealStartedRef.current = false;
     setStage(0);
     setVisualReady(false);
     setAttempt((count) => count + 1);
-  }, []);
+  }, [clearDwellTimer]);
 
   const handleFirstFrame = useCallback(() => {
     setVisualReady(true);
@@ -504,6 +634,14 @@ export default function Page() {
 
   return (
     <>
+      {/* Inline, so it ships with the HTML instead of a chunk: the first trusted gesture on the
+          already-visible message box counts even if the Next client chunks are still loading.
+          It records the gesture and unlocks an AudioContext inside it (src/lib/first-gesture.js);
+          the score adopts both from `attachGestureUnlock()`. Nothing here plays without a gesture. */}
+      <script
+        data-moment-first-gesture="1"
+        dangerouslySetInnerHTML={{ __html: firstGestureBootstrapScript() }}
+      />
       <VendorScripts />
       <div className="shell" data-reduced={reducedMotion ? '1' : '0'} data-stage={stage}>
         <header className="site-header">
@@ -563,6 +701,7 @@ export default function Page() {
 
           <ExplanationEditor
             explanations={explanations}
+            sound={soundExplanation}
             mode={frozenMoment ? 'summary' : 'draft'}
             message={message}
             messageRef={messageRef}

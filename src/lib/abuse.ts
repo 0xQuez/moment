@@ -230,15 +230,42 @@ export const RATE_LIMITS: Record<RateLimitAction, { max: number; windowSeconds: 
 
 export type RateLimitResult =
   | { allowed: true; remaining: number; degraded?: boolean }
-  | { allowed: false; retryAfterSeconds: number; limit: number; windowSeconds: number };
+  | { allowed: false; retryAfterSeconds: number; limit: number; windowSeconds: number }
+  | { allowed: false; unavailable: true };
+
+/** True when the limiter could not be reached and the caller must refuse the write. */
+export function isLimiterUnavailable(
+  result: RateLimitResult,
+): result is { allowed: false; unavailable: true } {
+  return result.allowed === false && 'unavailable' in result;
+}
 
 /**
- * Counts the caller's events in the rolling window; records a new one when allowed.
+ * What to answer when the limiter itself cannot run. Page loads fail open (`degraded: true`) so
+ * a database hiccup never blanks the artwork; every write — posts, reports and error reports —
+ * fails closed: an action the server could not count is an action it does not take.
+ */
+function limiterOutage(action: RateLimitAction): RateLimitResult {
+  if (action === 'load') return { allowed: true, remaining: 0, degraded: true };
+  return { allowed: false, unavailable: true };
+}
+
+function normalizeRetryAfter(value: unknown, fallback: number): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.ceil(n);
+}
+
+/**
+ * Counts the caller's events in the rolling window and records a new one when allowed — in ONE
+ * transaction, `public.check_rate_limit` (supabase/migrations/0002_atomic_rate_and_report.sql).
+ * The function takes a transaction-scoped advisory lock per (ip_hash, action), so a burst of
+ * concurrent requests serializes and can never overshoot the cap: either the event is counted
+ * and recorded together or nothing happens.
  *
- * Count-then-insert is not a transaction: a burst of concurrent requests can overshoot the cap
- * by the number of requests already in flight (bounded, and the DB stays the source of truth).
- * On a database error the check fails open — the page must still load — and callers see
- * `degraded: true`; writes fail at their own insert anyway.
+ * When the limiter cannot be reached at all: `load` fails open (`degraded: true`, the page must
+ * still render); `post` and `report` fail closed (`{ allowed: false, unavailable: true }`) and
+ * the routes answer 503 — moderation and posting do not run on an uncounted request.
  */
 export async function checkAndRecordRateLimit(
   supabase: SupabaseClient,
@@ -246,34 +273,35 @@ export async function checkAndRecordRateLimit(
   action: RateLimitAction,
 ): Promise<RateLimitResult> {
   const { max, windowSeconds } = RATE_LIMITS[action];
-  const now = Date.now();
-  const windowStartIso = new Date(now - windowSeconds * 1000).toISOString();
 
-  const { data, error } = await supabase
-    .from('rate_events')
-    .select('created_at')
-    .eq('ip_hash', ipHash)
-    .eq('action', action)
-    .gte('created_at', windowStartIso)
-    .order('created_at', { ascending: true })
-    .limit(max + 1);
-
-  if (error) {
-    return { allowed: true, remaining: 0, degraded: true };
+  let data: unknown = null;
+  let failed = false;
+  try {
+    const response = await supabase.rpc('check_rate_limit', {
+      p_ip_hash: ipHash,
+      p_action: action,
+      p_max: max,
+      p_window_seconds: windowSeconds,
+    });
+    data = response.data;
+    failed = Boolean(response.error);
+  } catch {
+    failed = true;
   }
+  if (failed || !data || typeof data !== 'object' || Array.isArray(data)) return limiterOutage(action);
 
-  const rows = (data ?? []) as Array<{ created_at: string }>;
-  if (rows.length >= max) {
-    const oldest = Date.parse(rows[0].created_at);
-    const retryAfterSeconds = Number.isFinite(oldest)
-      ? Math.max(1, Math.ceil((oldest + windowSeconds * 1000 - now) / 1000))
-      : windowSeconds;
-    return { allowed: false, retryAfterSeconds, limit: max, windowSeconds };
+  const row = data as Record<string, unknown>;
+  if (row.allowed === false) {
+    return {
+      allowed: false,
+      retryAfterSeconds: normalizeRetryAfter(row.retry_after_seconds, windowSeconds),
+      limit: max,
+      windowSeconds,
+    };
   }
-
-  const { error: insertError } = await supabase.from('rate_events').insert({ ip_hash: ipHash, action });
-  if (insertError) {
-    return { allowed: true, remaining: Math.max(0, max - rows.length - 1), degraded: true };
+  if (row.allowed === true) {
+    const remaining = Number(row.remaining);
+    return { allowed: true, remaining: Number.isFinite(remaining) ? Math.max(0, Math.floor(remaining)) : 0 };
   }
-  return { allowed: true, remaining: Math.max(0, max - rows.length - 1) };
+  return limiterOutage(action);
 }

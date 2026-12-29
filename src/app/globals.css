@@ -541,6 +541,48 @@ body {
   color: var(--muted);
 }
 
+/* ---------- sound lane row (v1.1.0) ---------- */
+
+@media (min-width: 640px) {
+  .erow--sound .erow-sound-contributions {
+    grid-column: 2 / -1;
+  }
+}
+
+.sound-contributions {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 2px;
+}
+
+.sound-contributions li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 0.8125rem;
+  line-height: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.sound-input-label {
+  min-width: 96px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sound-input-detail {
+  color: var(--muted);
+}
+
+.sound-dwell {
+  margin: 8px 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.15rem;
+  color: var(--muted);
+}
+
 /* ---------- world rows + clock test ---------- */
 
 .world-section,

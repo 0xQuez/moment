@@ -21,7 +21,7 @@ import {
 } from '@/lib/abuse';
 import { formatClockHours, hoursFromLocalClock, localClockParts, round4, wrapHours } from '@/lib/clock';
 import { resolvePlace } from '@/lib/geo';
-import { jsonError, NO_STORE, rateLimited } from '@/lib/http';
+import { jsonError, NO_STORE, rateLimitResponse } from '@/lib/http';
 import { MOMENT_YOUR_COLUMNS, toYourMoment, type MomentRow, type YourMoment } from '@/lib/moment-record';
 import { getSupabaseAdmin } from '@/lib/supabase-server';
 import { getWeather } from '@/lib/weather';
@@ -49,7 +49,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const supabase = getSupabaseAdmin();
   const ipHash = hashIp(extractClientIp(request));
   const rate = await checkAndRecordRateLimit(supabase, ipHash, 'load');
-  if (!rate.allowed) return rateLimited(rate.retryAfterSeconds);
+  if (!rate.allowed) return rateLimitResponse(rate);
 
   const url = new URL(request.url);
   const place = resolvePlace((name) => request.headers.get(name), url.searchParams);

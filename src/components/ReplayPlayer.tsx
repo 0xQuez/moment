@@ -25,10 +25,22 @@
 //   ?forceReplayError=1 — run the failure path on load, so the fallback + error report are
 //                         covered by the E2E suite without breaking anything for real.
 
-import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Component,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 
+import { publishAudioDiagnostics } from '@/audio/diagnostics.js';
 import { createCathedralAudio } from '@/audio/cathedral.js';
-import { MomentCanvas } from '@/components/MomentCanvas';
+import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
+import { MomentCanvas, type MomentCanvasHandle } from '@/components/MomentCanvas';
 import { getGenerator, hasGenerator } from '@/engine/registry.js';
 import {
   SNAPSHOT_HEIGHT,
@@ -38,6 +50,7 @@ import {
   renderFrameToCanvas,
 } from '@/lib/snapshot';
 import { compareWithStoredSnapshot } from '@/lib/snapshot-gate';
+import { isTrustedInput } from '@/lib/trusted-input';
 import type { PublicMoment, Recipe } from '@/lib/types';
 import { loadVendor } from '@/lib/vendor-client';
 
@@ -48,6 +61,35 @@ export const SOUND_BLOCKED_COPY = 'Sound couldn’t start. Replay is silent.';
 
 /** How long after a start attempt we accept a failed audio state as a real failure. */
 const SOUND_CHECK_MS = 1200;
+
+type ScoreController = ReturnType<typeof createVinylBarAudio> | ReturnType<typeof createCathedralAudio>;
+
+/** The optional shared-timeline hook: the score reads the canvas's painted `t` for the swell. */
+interface ScoreOptions {
+  getTimelineSeconds?: () => number;
+}
+
+/**
+ * A moment keeps the score it was posted with: v1.0.0 played the cathedral pad, v1.1.0 plays the
+ * vinyl-bar record. The dispatch is explicit per generator version — an unknown version is an
+ * error, never a silent fallback to another controller.
+ */
+const SCORE_CONTROLLERS: Record<string, (options?: ScoreOptions) => ScoreController> = {
+  'v1.0.0': () => createCathedralAudio(),
+  'v1.1.0': (options) => createVinylBarAudio(options),
+};
+
+function createScoreFor(version: string, options?: ScoreOptions): ScoreController {
+  const make = SCORE_CONTROLLERS[version];
+  if (!make) throw new Error(`no score controller for generator version: ${String(version)}`);
+  return make(options);
+}
+
+/** Imperative hook for the detail page: its `Play live replay` button lives outside this component. */
+export interface ReplayPlayerHandle {
+  /** Call synchronously from the trusted tap before flipping `playing` to true. */
+  primeFromTap: () => void;
+}
 
 type Phase = 'snapshot' | 'preparing' | 'live' | 'verify';
 
@@ -90,14 +132,10 @@ export interface ReplayPlayerProps {
   onStop?: () => void;
 }
 
-export function ReplayPlayer({
-  moment,
-  variant = 'detail',
-  playing,
-  muted,
-  onTogglePlay,
-  onStop,
-}: ReplayPlayerProps) {
+export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(function ReplayPlayer(
+  { moment, variant = 'detail', playing, muted, onTogglePlay, onStop },
+  ref,
+) {
   const [phase, setPhase] = useState<Phase>('snapshot');
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -108,9 +146,12 @@ export function ReplayPlayer({
   const [announcement, setAnnouncement] = useState('');
 
   const runRef = useRef(0);
-  const audioRef = useRef<ReturnType<typeof createCathedralAudio> | null>(null);
+  const audioRef = useRef<ScoreController | null>(null);
+  const canvasRef = useRef<MomentCanvasHandle | null>(null);
   const soundTimerRef = useRef<number | null>(null);
   const errorReportedRef = useRef(false);
+  /** Releases this player's own diagnostics handle; never another player's (identity-checked). */
+  const releaseDiagnosticsRef = useRef<(() => void) | null>(null);
   const onStopRef = useRef(onStop);
   const mutedRef = useRef(muted);
   const forceErrorRef = useRef(false);
@@ -118,6 +159,76 @@ export function ReplayPlayer({
   onStopRef.current = onStop;
   mutedRef.current = muted;
   momentRef.current = moment;
+
+  /** The score's storm swell reads the same `t` the canvas paints (replay starts at snapshot_t). */
+  const timelineForCanvas = useCallback(() => {
+    const painted = canvasRef.current?.getTimeSeconds();
+    if (typeof painted === 'number' && Number.isFinite(painted)) return painted;
+    return momentRef.current.raw_inputs.snapshot_t ?? 0;
+  }, []);
+
+  /**
+   * Publish the read-only diagnostics handle for this score (observational getters only — never
+   * the controller, so the replay gate, the mute and the graph stay the app's own). Replaces this
+   * player's previous handle; the earlier release becomes a no-op.
+   */
+  const publishDiagnostics = useCallback((audio: ScoreController) => {
+    releaseDiagnosticsRef.current?.();
+    releaseDiagnosticsRef.current = publishAudioDiagnostics(audio);
+  }, []);
+
+  /**
+   * Runs synchronously inside the tap's trusted event (autoplay policy): create the score, start
+   * its context, and hold its output silent. The snapshot gate still decides whether a single
+   * sample is ever heard — `startReplay` releases the hold only after the gate passes, and
+   * `failReplay` disposes the graph if it does not.
+   */
+  const primeScoreFromTap = useCallback(() => {
+    if (audioRef.current) return;
+    const current = momentRef.current;
+    if (forceErrorRef.current) return;
+    if (!hasGenerator(current.generator_version)) return;
+    try {
+      const built = getGenerator(current.generator_version).buildRecipe(current.raw_inputs) as Recipe;
+      const audio = createScoreFor(current.generator_version, { getTimelineSeconds: timelineForCanvas });
+      audioRef.current = audio;
+      audio.updateRecipe(built);
+      audio.setMuted(mutedRef.current);
+      audio.holdSilent(true);
+      audio.startFromGesture(); // this tap is the trusted gesture: the context resumes now
+      publishDiagnostics(audio);
+    } catch {
+      // A missing generator/controller is handled by startReplay's own validation + error report.
+      const failed = audioRef.current;
+      audioRef.current = null;
+      releaseDiagnosticsRef.current?.();
+      releaseDiagnosticsRef.current = null;
+      if (failed) {
+        try {
+          failed.dispose();
+        } catch {
+          // Already torn down.
+        }
+      }
+    }
+  }, [publishDiagnostics, timelineForCanvas]);
+
+  useImperativeHandle(ref, () => ({ primeFromTap: primeScoreFromTap }), [primeScoreFromTap]);
+
+  /**
+   * The play/stop control of the art. Only a real click is a gesture: a script-dispatched click
+   * is dropped before anything happens — no primed score, no phase change, no audio
+   * (src/lib/trusted-input.ts). A keyboard Enter/Space on the button is a trusted click too.
+   */
+  const toggleFromClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (!isTrustedInput(event)) return;
+      // Prime inside this trusted click, before the parent flips `playing`.
+      if (!playing) primeScoreFromTap();
+      onTogglePlay();
+    },
+    [onTogglePlay, playing, primeScoreFromTap],
+  );
 
   // QA hooks: read once after mount (the SSR pass has no `window`).
   useEffect(() => {
@@ -135,10 +246,12 @@ export function ReplayPlayer({
     }
     const audio = audioRef.current;
     audioRef.current = null;
+    // Drop this player's own handle first (identity-checked: a newer player's handle survives),
+    // then tear the score down.
+    const releaseDiagnostics = releaseDiagnosticsRef.current;
+    releaseDiagnosticsRef.current = null;
+    releaseDiagnostics?.();
     if (!audio) return;
-    // Same debug handle `/` exposes, for the automated checks (state + RMS level only).
-    const scope = window as unknown as Record<string, unknown>;
-    if (scope.__MOMENT_AUDIO__ === audio) delete scope.__MOMENT_AUDIO__;
     try {
       audio.dispose();
     } catch {
@@ -216,34 +329,49 @@ export function ReplayPlayer({
       setPhase('live');
       setAnnouncement(`Live replay of ${current.stamp}.`);
 
-      // The score bundle is warmed on mount (`VendorScripts`), so this resolves on the same tick
-      // in practice. A missing bundle is an audio-only problem: the art still plays, silent, and
-      // the banner offers `Try sound again`.
+      // The score bundle is warmed on mount (`VendorScripts`). A gesture recorded while it was
+      // still loading is retried here once the bundle arrives; a missing bundle is an audio-only
+      // problem: the art still plays, silent, and the banner offers `Try sound again`.
       try {
         await loadVendor('Tone');
       } catch {
-        // Fall through: the controller reports `failed` and the sound notice shows.
+        // Fall through: the controller reports `failed` / `waiting` and the sound notice shows.
       }
       if (runRef.current !== token) return;
 
-      const audio = createCathedralAudio();
-      audioRef.current = audio;
-      (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
-      audio.updateRecipe(built);
-      audio.setMuted(mutedRef.current);
-      audio.startFromGesture(); // this tap is the trusted gesture
+      let audio = audioRef.current;
+      if (!audio) {
+        // No tap prime (the retry button starts the player without one): create the score now and
+        // attempt the unlock. `playing` only ever flips from a click that passed the trusted-input
+        // check above, so this deferred resume rides that trusted activation.
+        audio = createScoreFor(current.generator_version, { getTimelineSeconds: timelineForCanvas });
+        audioRef.current = audio;
+        audio.updateRecipe(built);
+        audio.setMuted(mutedRef.current);
+        audio.holdSilent(true);
+        audio.startFromGesture();
+        publishDiagnostics(audio);
+      } else {
+        // Primed at the tap: the context is already unlocked, output was held silent, and the
+        // recipe is the verified one.
+        audio.updateRecipe(built);
+        audio.setMuted(mutedRef.current);
+      }
+      // The snapshot gate has passed: retry a slow-bundle gesture, then let the score be heard.
+      audio.notifyToneReady();
+      audio.holdSilent(false);
 
       soundTimerRef.current = window.setTimeout(() => {
         soundTimerRef.current = null;
         if (runRef.current !== token) return;
         const audioState = audioRef.current?.getState();
-        if (audioState === 'failed' && !mutedRef.current) setSoundBlocked(true);
+        if ((audioState === 'failed' || audioState === 'waiting') && !mutedRef.current) setSoundBlocked(true);
       }, SOUND_CHECK_MS);
     } catch (error) {
       if (runRef.current !== token) return;
       failReplay(error);
     }
-  }, [failReplay]);
+  }, [failReplay, publishDiagnostics, timelineForCanvas]);
 
   // Start / stop follow the parent's `playing` prop (at most one live player on the board).
   useEffect(() => {
@@ -284,6 +412,8 @@ export function ReplayPlayer({
   }, [flags.forceError, failReplay]);
 
   // Mute changes apply to the running score; an explicit unmute retries activation in this task.
+  // `muted` only goes true -> false through `useMutedPreference`'s toggle, which drops untrusted
+  // clicks (src/lib/trusted-input.ts), so this deferred resume rides a real gesture.
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -336,7 +466,9 @@ export function ReplayPlayer({
     setImageBroken(true);
   }, [imgSrc, moment.snapshot_url]);
 
-  const retrySound = useCallback(() => {
+  const retrySound = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    // Only a real click may retry the unlock: a script-dispatched click is not a gesture.
+    if (!isTrustedInput(event)) return;
     const audio = audioRef.current;
     if (!audio) {
       if (playing) void startReplay();
@@ -347,7 +479,8 @@ export function ReplayPlayer({
     audio.startFromGesture();
     soundTimerRef.current = window.setTimeout(() => {
       soundTimerRef.current = null;
-      if (audioRef.current?.getState() === 'failed') setSoundBlocked(true);
+      const state = audioRef.current?.getState();
+      if (state === 'failed' || state === 'waiting') setSoundBlocked(true);
     }, SOUND_CHECK_MS);
   }, [playing, startReplay]);
 
@@ -377,6 +510,7 @@ export function ReplayPlayer({
         <div className="replay-canvas">
           <ReplayErrorBoundary key={`${phase}:${recipe?.seed ?? ''}`} onError={handleBoundaryError}>
             <MomentCanvas
+              ref={canvasRef}
               recipe={recipe}
               paused={phase === 'verify'}
               fixedTimeSeconds={phase === 'verify' ? moment.raw_inputs.snapshot_t : null}
@@ -398,7 +532,15 @@ export function ReplayPlayer({
           <p className="replay-notice-text">
             {imageBroken ? BOTH_IMAGES_UNAVAILABLE_COPY : REPLAY_UNAVAILABLE_COPY}
           </p>
-          <button type="button" className="text-button" onClick={onTogglePlay}>
+          <button
+            type="button"
+            className="text-button"
+            onClick={(event) => {
+              // Only a real click may retry: a script-dispatched one changes nothing.
+              if (!isTrustedInput(event)) return;
+              onTogglePlay();
+            }}
+          >
             Try replay again
           </button>
         </div>
@@ -427,7 +569,7 @@ export function ReplayPlayer({
           className="card-art"
           aria-label={playing ? `Stop replay of ${moment.stamp}` : `Play ${moment.stamp}`}
           aria-pressed={playing}
-          onClick={onTogglePlay}
+          onClick={toggleFromClick}
           data-replay-toggle="1"
         >
           {frame}
@@ -448,6 +590,6 @@ export function ReplayPlayer({
       {liveRegion}
     </div>
   );
-}
+});
 
 export default ReplayPlayer;

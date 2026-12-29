@@ -1,10 +1,13 @@
 // Moment — the frozen moment record: sanitising client `raw_inputs`, deriving the server-side
 // identity (seed / palette hash / rare traits), and shaping rows for the public API.
 
-import { buildRecipe, computeRareTraits } from '../engine/gen-v1.js';
+import { computeRareTraits } from '../engine/gen-v1.js';
+import { getGenerationConfig, getGenerator } from '../engine/registry.js';
 import { formatClockHours, formatStamp, isValidTimeZone, round4, wrapHours } from './clock';
+import { versionInputFields } from './generation-inputs';
 
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type DeviceType = 'mobile' | 'tablet' | 'desktop';
 
 export interface RareFlags {
   full_moon: boolean;
@@ -41,6 +44,12 @@ export interface RawInputs {
   season: Season;
   rare_flags: RareFlags;
   snapshot_t: number;
+  /** v1.1.0+: device type (stored frozen; replay reads the stored value). Absent on v1.0.0 rows. */
+  device_type?: DeviceType;
+  /** v1.1.0+: the dwell threshold the drum layer waits for, in seconds. */
+  dwell_threshold_sec?: number;
+  /** v1.1.0+: time on the page before posting, in seconds. */
+  dwell_sec?: number;
 }
 
 /** Columns the public API reads (note: never `visitor_hash`). */
@@ -138,13 +147,20 @@ function sanitizeRhythm(value: unknown): Rhythm {
 }
 
 /**
- * Coerce a client-supplied `raw_inputs` blob into the canonical v1.0.0 record: whitelist the
- * fields, bound every number, drop anything unknown, and always re-derive the label from
+ * Coerce a client-supplied `raw_inputs` blob into the canonical record for `version`: whitelist
+ * the fields, bound every number, drop anything unknown, and always re-derive the label from
  * `time_of_day` so the stamp and the seed cannot disagree. `message` must already have passed
  * `validateAndFilterMessage`. Rare flags are filled in later by `applyRareFlags`.
+ *
+ * Server-controlled values come from the version's creation configuration (`getGenerationConfig`),
+ * never from the request: the dwell threshold is the version's own constant, and a client-sent
+ * `dwell_threshold_sec` is ignored. `dwell_sec` (how long the visitor stayed before posting) is a
+ * real observation and stays client-supplied.
  */
-export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
+export function sanitizeRawInputs(raw: unknown, message: string, version: string): RawInputs {
   const source = asRecord(raw);
+  // Fail fast on an unknown version, before any field is derived.
+  getGenerationConfig(version);
 
   const timeOfDay = round4(wrapHours(toFinite(source.time_of_day, 12)));
   const tzRaw = singleLine(source.tz, 64);
@@ -156,7 +172,7 @@ export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
   const moonPhaseRaw = toFinite(source.moon_phase, 0.5);
   const moonPhase = round4(((moonPhaseRaw % 1) + 1) % 1);
 
-  return {
+  const sanitized: RawInputs = {
     time_of_day: timeOfDay,
     local_time_label: formatClockHours(timeOfDay),
     tz,
@@ -176,7 +192,12 @@ export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
     season,
     rare_flags: { full_moon: false, local_midnight: false, first_of_utc_day: false, thunderstorm: false },
     snapshot_t: round4(clamp(toFinite(source.snapshot_t, 0), 0, 86400)),
+    // Version inputs: device type (client observation), the dwell threshold (the version's
+    // server configuration — a request value is ignored) and dwell_sec (observed time on page).
+    ...(versionInputFields(source, version) as Pick<RawInputs, 'device_type' | 'dwell_threshold_sec' | 'dwell_sec'>),
   };
+
+  return sanitized;
 }
 
 /**
@@ -196,19 +217,22 @@ export function applyRareFlags(raw: RawInputs, firstOfUtcDay: boolean): RawInput
 
 /**
  * Server-side identity for a frozen record, computed by the same generator the browser used.
- * `buildRecipe` ignores `weather_code`, `rare_flags`, `snapshot_t` and unknown fields, so the
- * seed here equals the one the client showed.
+ * `version` selects the generator: v1.0.0 derives the ten-input seed, v1.1.0 folds the device
+ * type into the seed. `buildRecipe` ignores `weather_code`, `rare_flags`, `snapshot_t` and
+ * unknown fields, so the seed here equals the one the client showed.
  */
-export function deriveMomentIdentity(raw: RawInputs): {
+export function deriveMomentIdentity(
+  raw: RawInputs,
+  version: string,
+): {
   seed: string;
   paletteHash: string;
   flags: RareFlags;
 } {
-  const recipe = buildRecipe(raw) as {
-    seed: string;
-    paletteHash: string;
-    rareTraits: RareFlags;
+  const generator = getGenerator(version) as {
+    buildRecipe: (inputs: unknown) => { seed: string; paletteHash: string; rareTraits: RareFlags };
   };
+  const recipe = generator.buildRecipe(raw);
   return { seed: recipe.seed, paletteHash: recipe.paletteHash, flags: recipe.rareTraits };
 }
 

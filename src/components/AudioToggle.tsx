@@ -5,10 +5,15 @@
 // A 44 x 44 px target with a 20 px inline speaker / crossed-speaker glyph (no icon CDN). The
 // accessible name stays "Mute sound"; `aria-pressed` is true while muted and the tooltip says
 // what the click will do. State + localStorage persistence live with the page (`moment_muted`).
+//
+// The click event is handed to `onToggle` unchanged: unmuting is an audio activation entry point,
+// so the owner of the score has to see whether the click was a real one (src/lib/trusted-input.ts).
+
+import type { MouseEvent } from 'react';
 
 interface AudioToggleProps {
   muted: boolean;
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 export function AudioToggle({ muted, onToggle }: AudioToggleProps) {

@@ -1,12 +1,18 @@
-// Moment — the E2E suite clears its own rate-limit budget before the first test.
+// Moment — global setup for the isolated E2E suite.
 //
-// Every local request hashes to the same IP hash, and the API keeps 5 posts/hour per hash. A
-// second `npm run verify` inside an hour would otherwise hit `429` and look like a product bug.
-// Nothing else is touched here — synthetic moments are removed in global-teardown.ts.
+// Nothing is cleared here. The run starts on a disposable backend that must be EMPTY (a non-empty
+// one is refused, so the suite can never touch somebody's rows), seeds the three pinned v1.0.0
+// records the compatibility gate replays and the unrelated sentinel set teardown proves survives,
+// and writes the run context every process shares.
 
-import { clearRateEvents, adminClient } from './db';
+import { adminClient, seedIsolatedBackend } from './db';
+import { ensureRunContext } from './run-context';
 
 export default async function globalSetup(): Promise<void> {
-  const cleared = await clearRateEvents(adminClient());
-  console.log(`[e2e] cleared ${cleared} rate_events row(s) so this run has its own posting budget`);
+  const run = ensureRunContext();
+  const { legacy, sentinel } = await seedIsolatedBackend(adminClient());
+  console.log(
+    `[e2e] run ${run.runId}: seeded ${legacy} pinned v1.0.0 record(s) + sentinel ${sentinel.momentId} ` +
+      `(unrelated row, must survive); per-run ip hash salt is set for the app under test`,
+  );
 }
