@@ -23,6 +23,7 @@ import {
   findSlurs,
   hashIp,
   hashVisitorId,
+  isLimiterUnavailable,
   isValidUuid,
   MESSAGE_MAX_CHARS,
   newVisitorId,
@@ -32,6 +33,7 @@ import {
   VISITOR_COOKIE,
   VISITOR_COOKIE_MAX_AGE,
 } from '../src/lib/abuse.ts';
+import { redactIpAddresses, REDACTED_IP } from '../src/lib/moderation-text.ts';
 import {
   formatClockHours,
   formatStamp,
@@ -339,63 +341,65 @@ test('validateAndFilterMessage: slurs are SLUR_BLOCKED and never echoed back', (
 });
 
 // ---------------------------------------------------------------------------
-// 5. Rate limits (fake Supabase client with a rate_events-only chain)
+// 5. Rate limits: the limiter contract (answers from check_rate_limit) + fail-closed outages
 // ---------------------------------------------------------------------------
 
-function makeFakeSupabase(initialRows = []) {
+/**
+ * A contract model of `public.check_rate_limit` (supabase/migrations/0002): count the rolling
+ * window, refuse at the cap, record the event only when allowed, serialized per bucket. The real
+ * SQL function against PostgreSQL is exercised by `tests/e2e/moderation.spec.ts` (concurrent
+ * burst, window ageing, separate buckets).
+ */
+function makeRateBackend(initialRows = []) {
   const rows = initialRows.map((row) => ({ ...row }));
-  const from = (table) => {
-    if (table !== 'rate_events') throw new Error(`unexpected table: ${table}`);
-    const state = { filters: [], ascending: true, limit: null };
-    let pendingInsert = null;
-
-    const execute = () => {
-      if (pendingInsert) {
-        rows.push(pendingInsert);
-        return { data: null, error: null };
-      }
-      let result = rows.filter((row) => state.filters.every((fn) => fn(row)));
-      result = result.sort((a, b) =>
-        state.ascending ? Date.parse(a.created_at) - Date.parse(b.created_at) : Date.parse(b.created_at) - Date.parse(a.created_at),
-      );
-      if (state.limit !== null) result = result.slice(0, state.limit);
-      return { data: result.map((row) => ({ created_at: row.created_at })), error: null };
-    };
-
-    const query = {
-      select: () => query,
-      eq: (col, val) => {
-        state.filters.push((row) => row[col] === val);
-        return query;
-      },
-      gte: (col, val) => {
-        state.filters.push((row) => (col === 'created_at' ? Date.parse(row[col]) >= Date.parse(val) : row[col] >= val));
-        return query;
-      },
-      order: (_col, options) => {
-        state.ascending = options?.ascending !== false;
-        return query;
-      },
-      limit: (n) => {
-        state.limit = n;
-        return query;
-      },
-      insert: (row) => {
-        pendingInsert = { ...row, created_at: new Date().toISOString() };
-        return query;
-      },
-      then: (resolve, reject) => Promise.resolve().then(execute).then(resolve, reject),
-    };
-    return query;
+  const locks = new Map();
+  const withBucketLock = async (key, fn) => {
+    const previous = locks.get(key) ?? Promise.resolve();
+    let release;
+    const current = new Promise((resolveLock) => {
+      release = resolveLock;
+    });
+    locks.set(key, previous.then(() => current));
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
   };
-  return { client: { from }, rows };
+
+  const rpc = async (name, params) => {
+    if (name !== 'check_rate_limit') return { data: null, error: { message: `unexpected rpc ${name}` } };
+    const { p_ip_hash, p_action, p_max, p_window_seconds } = params;
+    return withBucketLock(`${p_ip_hash}:${p_action}`, async () => {
+      const now = Date.now();
+      const windowStart = now - p_window_seconds * 1000;
+      const counted = rows
+        .filter((row) => row.ip_hash === p_ip_hash && row.action === p_action && Date.parse(row.created_at) >= windowStart)
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+      if (counted.length >= p_max) {
+        const oldest = Date.parse(counted[0].created_at);
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + p_window_seconds * 1000 - now) / 1000));
+        return {
+          data: { allowed: false, remaining: 0, retry_after_seconds: retryAfterSeconds, limit: p_max, window_seconds: p_window_seconds },
+          error: null,
+        };
+      }
+      rows.push({ ip_hash: p_ip_hash, action: p_action, created_at: new Date(now).toISOString() });
+      return {
+        data: { allowed: true, remaining: Math.max(0, p_max - counted.length - 1), limit: p_max, window_seconds: p_window_seconds },
+        error: null,
+      };
+    });
+  };
+  return { client: { rpc }, rows };
 }
 
 const isoAgo = (seconds) => new Date(Date.now() - seconds * 1000).toISOString();
 
 test('rate limit: post allows 5 per rolling hour, then refuses with Retry-After', async () => {
   const ipHash = 'f'.repeat(64);
-  const fake = makeFakeSupabase(
+  const fake = makeRateBackend(
     [1, 2, 3, 4].map((n) => ({ ip_hash: ipHash, action: 'post', created_at: isoAgo(n * 60) })),
   );
 
@@ -414,7 +418,7 @@ test('rate limit: post allows 5 per rolling hour, then refuses with Retry-After'
 
 test('rate limit: events older than the window do not count; other actions/ips are separate', async () => {
   const ipHash = 'a'.repeat(64);
-  const fake = makeFakeSupabase([
+  const fake = makeRateBackend([
     ...[1, 2, 3, 4, 5].map((n) => ({ ip_hash: ipHash, action: 'post', created_at: isoAgo(3700 + n) })),
     ...[1, 2, 3, 4, 5].map((n) => ({ ip_hash: 'b'.repeat(64), action: 'post', created_at: isoAgo(n) })),
     ...[1, 2, 3, 4, 5].map((n) => ({ ip_hash: ipHash, action: 'load', created_at: isoAgo(n) })),
@@ -425,7 +429,7 @@ test('rate limit: events older than the window do not count; other actions/ips a
 
 test('rate limit: load allows 60 per rolling minute, report 20 per rolling hour', async () => {
   const ipHash = 'c'.repeat(64);
-  const loads = makeFakeSupabase(
+  const loads = makeRateBackend(
     Array.from({ length: 59 }, (_, i) => ({ ip_hash: ipHash, action: 'load', created_at: isoAgo(i) })),
   );
   assert.equal((await checkAndRecordRateLimit(loads.client, ipHash, 'load')).allowed, true);
@@ -435,7 +439,7 @@ test('rate limit: load allows 60 per rolling minute, report 20 per rolling hour'
   assert.equal(blockedLoad.windowSeconds, 60);
   assert.ok(blockedLoad.retryAfterSeconds >= 1 && blockedLoad.retryAfterSeconds <= 60);
 
-  const reports = makeFakeSupabase(
+  const reports = makeRateBackend(
     Array.from({ length: 20 }, (_, i) => ({ ip_hash: ipHash, action: 'report', created_at: isoAgo(i * 30) })),
   );
   const blockedReport = await checkAndRecordRateLimit(reports.client, ipHash, 'report');
@@ -444,19 +448,79 @@ test('rate limit: load allows 60 per rolling minute, report 20 per rolling hour'
   assert.equal(blockedReport.windowSeconds, 3600);
 });
 
-test('rate limit: a database error fails open (page must still load)', async () => {
-  const failing = {
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          eq: () => ({ gte: () => ({ order: () => ({ limit: async () => ({ data: null, error: { message: 'boom' } }) }) }) }),
-        }),
-      }),
-    }),
+test('rate limit: a concurrent burst of 12 requests on one bucket records exactly 5', async () => {
+  const ipHash = 'e'.repeat(64);
+  const fake = makeRateBackend();
+  const results = await Promise.all(
+    Array.from({ length: 12 }, () => checkAndRecordRateLimit(fake.client, ipHash, 'post')),
+  );
+  const allowed = results.filter((r) => r.allowed);
+  const refused = results.filter((r) => !r.allowed);
+  assert.equal(allowed.length, 5, 'exactly the quota is recorded, never more');
+  assert.equal(refused.length, 7);
+  assert.equal(fake.rows.length, 5);
+  for (const r of refused) assert.ok(r.retryAfterSeconds >= 1);
+});
+
+test('rate limit: limiter outage fails open for load and closed for post/report', async () => {
+  const broken = { rpc: async () => ({ data: null, error: { message: 'boom' } }) };
+  const throwing = {
+    rpc: async () => {
+      throw new Error('socket hang up');
+    },
   };
-  const result = await checkAndRecordRateLimit(failing, 'd'.repeat(64), 'load');
-  assert.equal(result.allowed, true);
-  assert.equal(result.degraded, true);
+  const malformed = { rpc: async () => ({ data: { surprise: true }, error: null }) };
+  const ipHash = 'd'.repeat(64);
+
+  for (const client of [broken, throwing, malformed]) {
+    const load = await checkAndRecordRateLimit(client, ipHash, 'load');
+    assert.equal(load.allowed, true, 'the page must still load when the limiter is down');
+    assert.equal(load.degraded, true);
+
+    const post = await checkAndRecordRateLimit(client, ipHash, 'post');
+    assert.equal(post.allowed, false, 'posting must fail closed');
+    assert.equal(isLimiterUnavailable(post), true);
+    assert.equal('retryAfterSeconds' in post, false, 'an outage is not a quota refusal');
+
+    const report = await checkAndRecordRateLimit(client, ipHash, 'report');
+    assert.equal(report.allowed, false, 'reporting must fail closed');
+    assert.equal(isLimiterUnavailable(report), true);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 5b. Diagnostic redaction: free text never keeps an IP address
+// ---------------------------------------------------------------------------
+
+test('redactIpAddresses: IPv4 and IPv6 literals become [ip]; diagnostic text survives', () => {
+  const cases = [
+    ['connect to 203.0.113.7 failed', 'connect to [ip] failed'],
+    ['fetch http://198.51.100.4:8080/x timed out', 'fetch http://[ip]:8080/x timed out'],
+    ['peer 2001:db8::1 refused', 'peer [ip] refused'],
+    ['peer [2001:db8:85a3::8a2e:370:7334]:443 refused', 'peer [ip]:443 refused'],
+    ['loopback ::1', 'loopback [ip]'],
+    ['link-local fe80::1%en0', 'link-local [ip]'],
+    ['mapped ::ffff:192.0.2.1', 'mapped [ip]'],
+    ['full 2001:0db8:85a3:0000:0000:8a2e:0370:7334 done', 'full [ip] done'],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(redactIpAddresses(input), expected, `wrong redaction for ${input}`);
+  }
+  // Nothing that merely looks numeric is touched: versions, clocks, dates, UUIDs, hashes, codes.
+  const keep = [
+    'SNAPSHOT_GATE_FAILED: diff 3.2% over 0.02',
+    'generator v1.0.0 / v1.1.0',
+    'at 12:34:56 on 2026-12-29T02:16:10Z',
+    'id f13b2a9c-e874-458a-bb0a-0b47db9d0e4c',
+    'sha256 83dab493f1dbe15d4115bc1b6f35421e424079d9808717d868d064d0df68334c',
+    'replay failed (forceReplayError=1 QA hook)',
+    '1.2.3',
+    'v1.2.3.4',
+  ];
+  for (const text of keep) {
+    assert.equal(redactIpAddresses(text), text, `must not alter: ${text}`);
+  }
+  assert.equal(REDACTED_IP, '[ip]');
 });
 
 // ---------------------------------------------------------------------------
