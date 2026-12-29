@@ -19,7 +19,7 @@ Supabase: NEW project named `moment` (do not reuse pokecard-tracker). Connector 
 9. **Q9 — time:** 3–4 working days max.
 10. **Q10 — data:** new Supabase project `moment`; Storage bucket (public read, server-side write); presence via polling table (deferred with presence to v1.1).
 11. **Q11 — scope fork A:** core depth in 3–4 days. Cut to v1.1: shared presence + live visitor count, posted-today, pointer motion, hesitation, repeat visits, language, theme, per-city reverb, WebGL shader layer, video clip. All sit on the same stored record; v1.1 adds them without a migration.
-12. **Q12 — input roster:** 10 inputs (below). Device and screen are NOT in the seed.
+12. **Q12 — input roster:** 10 inputs (below). Device and screen were NOT in the seed. **Revised 2026-12-29: device type returns as an input into sound-lane selection (owner request). Replay stays deterministic because raw inputs are frozen at creation.**
 13. **Q13 — rhythm editing:** editing the message text re-records the typing rhythm in the same box. No sliders.
 14. **Q14 — defaults:** 1–140 char message trimmed; self-hosted slur list; links blocked; 5 posts/hour/IP hash; 60 page loads/min/IP hash; report button, auto-hide at 3 reports; IP hash = sha256(ip + server_salt), raw IP never stored; rare traits computed at creation and stored: full moon, local 00:00 midnight, first post of the UTC day (once globally), thunderstorm (WMO code 95–99).
 
@@ -58,7 +58,7 @@ Rare traits add a special effect each: full moon (brighter halo + shimmer tone),
 - Own seeded PRNG. Same inputs + same generator version -> same parameter set. Node hash-vector tests.
 - `gen-v1.js` freezes at the first post. Fixes = patch version files (`gen-v1.0.1.js`). Old moments keep their version.
 - p5.js + Tone.js, pinned, self-hosted. No CDN.
-- Sound: synthesized only. Detuned drone, slow filtered pads, choir-like texture, long algorithmic reverb. Reverb length, chord width, pad count come from the recipe. Night transforms pitch/tempo.
+- Sound: **REVISED 2026-12-29 — see "Owner amendments (sound)" below.** The cathedral drone/pad/choir score is superseded by vinyl-bar groove lanes.
 - Snapshot compare pass threshold for the nightly job: mean absolute pixel difference under 2% AND palette hash match. Nightly job = GitHub Actions schedule + Playwright (Vercel cron cannot host Chromium).
 
 ## Data (Supabase)
@@ -85,3 +85,20 @@ Rare traits add a special effect each: full moon (brighter halo + shimmer tone),
 **Document:** Write concise, targeted docs for every change. Update README for design choices and trade-offs.
 **Checkpoints:** Work in checkpoints. Log progress briefly.
 **Stop when:** All 7 "Done when" checks pass on the live URL with recorded evidence, OR a change needs owner product input.
+
+## Owner amendments (sound) — 2026-12-29
+
+Supersedes the cathedral sound design in the original brief and the "Sound" engine rule above. SPEC.md "Sound" section is updated to match.
+
+- **Vibe:** a vinyl bar on a weekday evening. The site plays a record, not an ambient wash.
+- **Lanes:** soul jazz, jazz funk, Japanese city pop, mellow groove, soft house, boom-bap.
+- **Lane selection:** deterministic weighted mix over all visitor inputs — time of day, temperature, cloud cover, rain, wind, city, message, typing rhythm, moon phase, season, AND device type. Each variable adds its own weight. One input change can change the lane. Must be provable: seed hash test vectors; the explanation screen shows the lane and each input's contribution.
+- **Device type** rejoins raw inputs (Q12 amended). It is stored frozen at creation; replay uses the stored value.
+- **Time spent:** new input. Drums enter after a dwell threshold. Default rule: dwell gates the drum layer ONLY; it does not change the sound lane. Store the threshold and the dwell time in `raw_inputs` so replay is exact. Live timer starts at reveal.
+- **Groove elements:** drum pattern, bass, Rhodes/electric-piano chords (maj7, m9, add9), filter/wah, vinyl crackle, wow/flutter.
+- Still no melody or lyrics generated from the message.
+
+Open for resume (low-cost confirmations):
+1. One lane per moment, or a blend of two?
+2. Drums native to boom-bap / soft house from the start; other lanes get drums only after the dwell threshold — confirm.
+3. Dwell threshold value (suggest 20 s after reveal start).

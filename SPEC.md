@@ -19,8 +19,14 @@ Accents (small touches): moon phase, season, sunrise/sunset, device type, screen
 
 v1 rule: each input maps to ONE clear, noticeable effect. Fewer felt mappings beat many invisible ones.
 
-## Sound
-Big, cinematic, cathedral-like, full and enveloping (think swelling pads, choir-like textures, long reverb). No melody or lyrics generated from the message. The message and typing shape the sound as data instead: e.g., message length/mood sets chord width and pad density and how long the reverb tail rings; typing rhythm sets how the sound breathes or pulses. Must start only after a user gesture (browser autoplay rules) without feeling like a prompt.
+## Sound (owner revision 2026-12-29 — replaces the original cathedral score)
+Vibe: a vinyl bar on a weekday evening. The site plays a record, not an ambient wash. Draw from six genre lanes: soul jazz, jazz funk, Japanese city pop, mellow groove, soft house, boom-bap.
+
+- Synthesized only. No audio files. No melody or lyrics generated from the message.
+- The lane for each moment comes from a deterministic mix of the visitor's inputs: location/city, device type, time of day, weather, message, typing rhythm, moon phase, season. Each variable adds its own weight to the choice, so one changed input can change the sound. The mix must be provable: same inputs + same generator version = same lane. Show the derivation on the explanation screen. Cover it with seed test vectors.
+- Groove elements: drum pattern, bass, electric-piano/Rhodes chords (maj7, m9, add9), filter/wah, vinyl crackle, wow and flutter.
+- Time spent is a new input: if a visitor stays on the site long enough, drums start to play. Record the dwell threshold (and the entry time) in the stored raw inputs so replay stays exact.
+- Must start only after a user gesture (browser autoplay rules) without feeling like a prompt.
 
 ## Visuals
 Levers: palette and warmth, shapes, motion, density, texture (grain, spray-paint), light/glow, symmetry/layout. Example mappings: time of day sets brightness and sky cycle; temperature sets warm/cool palette; weather sets texture (rain becomes grain, wind becomes drift); typing rhythm sets motion speed and jitter; moon phase sets glow.
@@ -69,7 +75,7 @@ The only unacceptable bugs are ones that stop someone from seeing or revisiting 
 ## Apply to Moment
 - Day/night: keyframe blending (dawn, day, golden hour, dusk, night) on the visitor's local time, plus a ?clock debug slider.
 - Location: host geo headers for the city (no geolocation prompt). Weather and sun/moon computed for that city.
-- Cathedral sound: synthesized, no audio files. Long algorithmic reverb whose length and tone come from the recipe; a detuned drone and slow filtered pad layers; night lowers pitch and slows pace; optionally each place gets its own reverb.
+- Cathedral sound: synthesized, no audio files. Long algorithmic reverb whose length and tone come from the recipe; a detuned drone and slow filtered pad layers; night lowers pitch and slows pace; optionally each place gets its own reverb. **Superseded 2026-12-29 — see the Sound section above (vinyl-bar sound revision).**
 - Audio starts on the first gesture anywhere (typing the message counts). Small mute toggle, choice remembered. Never show an "enable sound" dialog.
 - Slow reveal: vinyl loader appears instantly, and input during loading is kept.
 - Light shared presence, e.g. "N people here now" or faint traces of others' moments.
