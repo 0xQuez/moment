@@ -1,16 +1,18 @@
-// Moment — after the suite: remove every moment the E2E run posted (message prefixed
-// `e2e-smoke`) plus its Storage objects, reports and replay-error rows, so the public board that
-// a human looks at afterwards holds only real moments. The run's own rate-limit rows are cleared
-// too — the suite is the only local client, so nothing else loses budget.
+// Moment — global teardown for the isolated E2E suite.
+//
+// Deletes exactly what this run created — its moments (by id, from the ledger), their Storage
+// objects (by key), their reports and replay errors (by the recorded moment ids) and its
+// rate-limit rows (by the run's own bucket hashes) — then asserts the unrelated sentinel set is
+// intact, asserts the run left nothing else behind, and only then removes the sentinels by their
+// exact ids. Nothing is deleted by scanning a table for a prefix, a marker or a timestamp.
 
-import { adminClient, clearRateEvents, deleteSyntheticMoments } from './db';
+import { adminClient, cleanupRun } from './db';
 
 export default async function globalTeardown(): Promise<void> {
-  const client = adminClient();
-  const cleanup = await deleteSyntheticMoments(client);
-  const cleared = await clearRateEvents(client);
+  const cleanup = await cleanupRun(adminClient());
   console.log(
-    `[e2e] cleaned up ${cleanup.moments} synthetic moment(s), ${cleanup.objects} storage object(s), ` +
-      `${cleanup.reports} report(s), ${cleanup.replayErrors} replay error row(s); cleared ${cleared} rate_events row(s)`,
+    `[e2e] cleaned up exactly this run: ${cleanup.moments} moment(s), ${cleanup.storageObjects} storage object(s), ` +
+      `${cleanup.reports} report(s), ${cleanup.replayErrors} replay error row(s), ${cleanup.rateEvents} rate_event row(s); ` +
+      `unrelated sentinel + rate bucket survived; removed ${cleanup.deletedSentinelRows} sentinel row(s)/object(s)`,
   );
 }

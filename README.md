@@ -43,7 +43,9 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/snapshot.ts` | 4:5 snapshot (800x1000) + thumbnail (384x480) data-URL capture from the pure renderer, `snapshot_t` to 3 decimals. |
 | `src/lib/snapshot-gate.ts` | The replay compatibility gate: `SNAPSHOT_DIFF_THRESHOLD` (0.02), `meanAbsDiffNormalized()`, `compareWithStoredSnapshot()` (rendered frame vs the saved snapshot). |
 | `src/lib/use-muted.ts` | `useMutedPreference()` hook shared by `/board` and `/m/[id]` (same `moment_muted` key `/` uses). |
-| `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle) + the p5 i18n fetch guard. |
+| `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle); no storage priming, no remote request. |
+| `src/lib/moderation-text.ts` | `redactIpAddresses()` + `sanitizeReportReason()`: free-text moderation/telemetry fields never keep an IP literal. |
+| `src/lib/generation-inputs.ts` | Version-controlled fields of a new record (`device_type`, the server-config `dwell_threshold_sec`, `dwell_sec`). |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
 | `src/audio/cathedral.js` | The v1.0.0 score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. **Superseded 2026-12-29 — kept so the three v1.0.0 moments replay unchanged.** |
@@ -55,8 +57,12 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/app/not-found.tsx` | 404: `This moment isn’t available.` + `Back to board`. |
 | `src/app/globals.css` | Base styles; token values mirror `docs/design-tokens.json` (asserted by `tests/ui.test.mjs`). |
 | `src/app/api/*` | `world`, `moments` (GET/POST), `moments/[id]`, `moments/[id]/report`, `errors`. |
-| `public/vendor/` | Byte-identical `p5.min.js` + `Tone.js` plus their licence files. |
-| `scripts/sync-vendor.mjs` | Copies the bundles out of `node_modules`, asserts SHA-256, writes `docs/vendor-pins.json`. |
+| `public/vendor/` | Pinned `p5.min.js` (upstream 2.4.0 + the documented i18n patch in `vendor-patches/`) and byte-identical `Tone.js`, plus their licence files. |
+| `vendor-patches/` | Exact old/new patches applied to vendored bundles by `sync-vendor` (one: disable p5's runtime translation fetch). |
+| `scripts/sync-vendor.mjs` | Copies the bundles out of `node_modules`, applies pinned patches, asserts SHA-256 (upstream and vendored), writes `docs/vendor-pins.json`. |
+| `scripts/e2e-backend.mjs` | A disposable backend for the E2E write tests: fresh PostgreSQL cluster (`initdb`), the project's migrations, PostgREST, a storage edge, `/__e2e/{health,pause,resume}`. |
+| `scripts/e2e-isolated.mjs` | Boots the disposable backend, exports `E2E_BACKEND=disposable` + `SUPABASE_*`, runs a command (`npm run verify` by default), tears it down. |
+| `scripts/legacy-live-check.mjs` | Read-only exact-ID check of the live v1.0.0 records against the pinned fixtures (manual; no writes). |
 | `scripts/sync-engine-tokens.mjs` | Regenerates `src/engine/tokens-v1.js` from `docs/design-tokens.json`. |
 | `scripts/nightly-replay-check.mjs` | The nightly job: replays the 10 newest live moments in headless Chromium and diffs each canvas against its saved snapshot (`< 2%` + palette hash). |
 | `scripts/load-test.mjs` | The 100-concurrent-visitor load test: page + vendor assets + `/board`, 10 real browser first frames, 45 concurrent `/api/world` calls, then the `429` proof. |
@@ -68,11 +74,15 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
 | `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
 | `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0, the vinyl-bar module. |
-| `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
+| `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, the patched p5 pin (upstream bytes + patch = vendored bytes, no remote translation fetch), audio module import-safety. |
+| `tests/contracts.test.mjs` | Create-version gate, server-config dwell threshold, pinned v1.0.0 replay identity + snapshot checksums, report-reason redaction. |
+| `tests/fixtures/legacy-v1/` | The three pinned v1.0.0 records (seq 33, 35, 40) with their snapshot + thumbnail bytes and checksums, pulled read-only from the live public API. |
 | `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (11 tests per project): `/` first paint, two worlds, message edit + sound row, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
-| `tests/e2e/legacy-v1.spec.ts` | The v1.0.0 replay guard: the three pre-revision moments still derive their stored seed + palette hash, match their snapshots inside 2%, show the ten v1.0.0 rows with no sound row, and still start the cathedral score. Skips if a record has left the public board. |
-| `tests/e2e/{db,helpers}.ts`, `global-{setup,teardown}.ts` | E2E bookkeeping: clear the local rate-limit budget, delete the run's synthetic moments, probes, canvas sampling, pixel diff. |
-| `playwright.config.ts` | Two projects (1280x800, 390x844), `next start` on :3100, workers 1. |
+| `tests/e2e/legacy-v1.spec.ts` | The v1.0.0 compatibility gate on the pinned fixtures, by exact id (never skipped): stored seed + palette hash, snapshot match inside 2%, ten v1.0.0 rows with no sound row, cathedral score on tap. |
+| `tests/e2e/vendor.spec.ts` | `/` first paint, reveal and zero external/CDN requests with browser storage unavailable (access throws, and writes rejected). |
+| `tests/e2e/moderation.spec.ts` | Against the real API + isolated backend: report/no-count/duplicate/third-hides, concurrent reports, concurrent post burst vs the quota, window ageing, limiter outage fail-closed vs page-load fail-open, telemetry redaction, create-version + server dwell threshold. |
+| `tests/e2e/{db,run-context,helpers}.ts`, `global-{setup,teardown}.ts` | Disposable-backend gate, per-run ledger of exact ids/keys/hashes, sentinel seed + survival proof, probes, canvas sampling, pixel diff. |
+| `playwright.config.ts` | Two projects (1280x800, 390x844), `next start` on :3100, workers 1, disposable-backend gate + per-run `IP_HASH_SALT`. |
 | `docs/design-spec.md` | The visual/UI spec the engine implements (sections 2, 3, 5). |
 | `docs/research-pins.md` | Library pins, Open-Meteo contract, Vercel geo headers, slur filter. |
 
@@ -84,22 +94,49 @@ npm run sync-vendor      # re-copy p5/Tone from node_modules, verify sha256, rew
 npm run test:determinism # the engine suite: purity + golden hashes + sensitivity + renderer
 npm run test:unit        # every tests/*.test.mjs
 npm run build            # next build (turbopack + TypeScript)
-npm run test:e2e         # Playwright desktop (1280x800) + mobile (390x844) against the built app
+npm run test:e2e         # Playwright desktop (1280x800) + mobile (390x844) — needs E2E_BACKEND=disposable
 npm run verify           # test:unit && build && test:e2e — the gate for any change
+npm run verify:isolated  # the same gate against a fresh local disposable backend (see below)
 npm run dev              # dev server on :3000
 
+node scripts/e2e-isolated.mjs -- npm run verify   # explicit form of verify:isolated
+node scripts/legacy-live-check.mjs                 # read-only exact-ID check of the live v1.0.0 records
 node scripts/nightly-replay-check.mjs   # replay the 10 newest live moments (TARGET_URL overrides the target)
 node scripts/load-test.mjs              # 100 concurrent visitors + first frames + the 60/min limit proof
 ```
 
+### Isolated verification (the E2E write tests never touch the shared project)
+
 `npm run test:e2e` boots the production build itself (`next start` on **:3100**, so a dev server
 left on :3000 can never be tested by accident), needs `.env.local` (Supabase + `IP_HASH_SALT`) and
-a Chromium binary (`npx playwright install chromium` once per machine). It writes to the real
-Supabase project on purpose — that is how persistence, Storage and the API are proven — and
-`tests/e2e/global-teardown.ts` deletes every moment it posted (message prefixed `e2e-smoke`)
-together with its Storage objects, reports and replay-error rows. `global-setup.ts` clears
-`rate_events` first, because the per-IP posting limit (5/hour) would otherwise make a second
-`npm run verify` inside an hour fail on itself.
+a Chromium binary (`npx playwright install chromium` once per machine). It **posts moments, files
+reports and errors, uploads Storage objects and records rate events**, so it refuses to run unless
+the environment explicitly names a disposable backend:
+
+```bash
+npm run verify:isolated
+# = node scripts/e2e-isolated.mjs -- npm run verify
+#   boots a throwaway backend (fresh PostgreSQL cluster via initdb/pg_ctl, the project's
+#   supabase/migrations/*.sql, PostgREST, a storage edge + /__e2e pause switch),
+#   exports E2E_BACKEND=disposable + SUPABASE_URL/SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY,
+#   runs `npm run verify` with them, and deletes the cluster afterwards.
+```
+
+The gate (`assertDisposableBackend` in `tests/e2e/db.ts`, checked by `playwright.config.ts`)
+refuses to run when `E2E_BACKEND` is not `disposable`, when `SUPABASE_*` is missing from the
+environment, or when the target is the shared project in `.env.local`. Requirements for the local
+backend: `initdb`, `pg_ctl`, `psql` (PostgreSQL 14+) and `postgrest` on `PATH` (or
+`E2E_PG_BIN` / `E2E_POSTGREST_BIN`).
+
+Inside that backend the rules are strict: global setup **refuses a non-empty backend**, seeds the
+three pinned v1.0.0 records (seq 33/35/40, from `tests/fixtures/legacy-v1`) and an unrelated
+sentinel set (a moment whose message deliberately begins `e2e-smoke`, its Storage objects, a
+report, a replay error and a rate event in another bucket); the app runs with a per-run
+`IP_HASH_SALT`; every row/object the run creates is recorded by exact id/key/ip-hash in a per-run
+ledger; teardown deletes **exactly** those, asserts the sentinels survived, asserts nothing else
+was left behind, then removes the sentinels by their exact ids. There are no whole-table deletes
+and no prefix/marker scans — the old `clearRateEvents()` / marker cleanup is gone. The
+compatibility gate never skips: a missing pinned record fails the test.
 
 `npm run test:determinism` prints the golden `seed` and `paletteHash` for the three fixtures in
 `tests/fixtures.mjs` on every run.
@@ -182,6 +219,17 @@ posted on the live site before the manifest was committed, so the lock is anchor
 output) instead of copying or editing it — so `gen-v1-freeze.sha256` still hashes the same bytes, the
 `'v1.0.0'` registry entry still points at `gen-v1.js`, and `LATEST_GENERATOR_VERSION` moved to
 `v1.1.0` for new posts.
+
+### Migrations
+
+`supabase/migrations/0001_init.sql` created the tables, RLS and the `snapshots` bucket.
+`supabase/migrations/0002_atomic_rate_and_report.sql` is additive: it defines the two `service_role`
+functions the API now calls — `check_rate_limit()` (atomic count + record under a per-bucket
+advisory lock) and `report_moment()` (report + count + auto-hide in one transaction). **The
+production project needs this migration applied before a build that calls those functions is
+deployed**; the E2E disposable backend applies every file in `supabase/migrations/` in order, so
+the suite always runs against the migrated schema. No table, column, index or row is changed by
+0002.
 
 ### The nightly replay check
 
@@ -605,10 +653,10 @@ go to Supabase with the service_role key; RLS stays on. Errors are always
 | --- | --- |
 | `GET /api/world?city=&clock=` | World inputs for `/` + the caller's own moments. 60 loads/min per IP hash. Mints the `moment_vid` cookie on first visit. |
 | `GET /api/moments?limit=24&cursor=&mine=1` | Non-hidden moments, `seq desc`. Returns `{ moments, next_cursor }`; `next_cursor` is the last `seq` of the page (pass it back as `cursor`). `mine=1` filters by the `moment_vid` cookie. |
-| `POST /api/moments` | Freezes and publishes one moment. 5 posts/hour per IP hash. |
+| `POST /api/moments` | Freezes and publishes one moment. 5 posts/hour per IP hash. Only the current generator version (`v1.1.0`) is accepted. |
 | `GET /api/moments/[id]` | `{ moment }` for one non-hidden moment, or 404 (missing, hidden, malformed id). |
-| `POST /api/moments/[id]/report` | `{ reason? }`; one report per (moment, IP hash); 3 reports hide the moment. |
-| `POST /api/errors` | Client replay errors → `replay_errors`; 202 `{ ok: true }`. |
+| `POST /api/moments/[id]/report` | `{ reason? }`; one report per (moment, IP hash); the third distinct report hides the moment in the same transaction. Answers `{ reported, already_reported, hidden }` — never a count. |
+| `POST /api/errors` | Client replay errors → `replay_errors`; 202 `{ ok: true }`. Free text is IP-redacted before storage. |
 
 `GET /api/world` → `{ world_inputs, your_moments }`:
 
@@ -643,7 +691,9 @@ go to Supabase with the service_role key; RLS stays on. Errors are always
 `visitor_hash` and `ip_hash` are never returned, logged or echoed. Rejections: 400
 `EMPTY | TOO_LONG | LINK_BLOCKED | SLUR_BLOCKED | UNSUPPORTED_GENERATOR_VERSION | IMAGE_MISSING |
 IMAGE_INVALID | IMAGE_TOO_LARGE | INVALID_JSON | INVALID_RAW_INPUTS`; 429 `RATE_LIMITED` with
-`Retry-After` (seconds); 404 `NOT_FOUND`; 500 `STORAGE_FAILED | INSERT_FAILED | QUERY_FAILED`.
+`Retry-After` (seconds); 404 `NOT_FOUND`; 500 `STORAGE_FAILED | INSERT_FAILED | QUERY_FAILED |
+REPORT_FAILED`; 503 `LIMITER_UNAVAILABLE` with `Retry-After` (the rate limiter could not run —
+posts, reports and error reports fail closed; page loads fail open).
 
 `?city=` accepts the names in `CITY_OVERRIDES` (`src/lib/weather.ts`): Dania Beach, Tokyo, Reykjavik,
 London, New York, San Francisco, Sydney, Buenos Aires, Cairo, Seattle, Lisbon, Melbourne.
@@ -675,21 +725,49 @@ for declared type, base64 charset, size cap (4 MB snapshot, 512 KB thumbnail, ch
 length before decoding) and magic bytes (PNG signature / `RIFF…WEBP`) so the public bucket only
 gets real PNG or WebP.
 
-**The raw IP never leaves `src/lib/abuse.ts`.** Requests store `sha256(ip + IP_HASH_SALT)` only;
+**The raw IP never leaves `src/lib/abuse.ts` — and never enters free text either.** Requests store
+`sha256(ip + IP_HASH_SALT)` only;
 the visitor id is an anonymous first-party `moment_vid` cookie (UUID, `HttpOnly`, `SameSite=Lax`,
 `Path=/`, one year, `Secure` in production) hashed the same way, and it is validated as a UUID
 before use. The salt is required (`assertHashSalt`) — without it routes answer 500 rather than
 store weak hashes. Locally, `next start` rewrites `x-forwarded-for` to the socket address, so local
 traffic hashes to `::1`; on Vercel the platform sets the header to the real client IP. Geo headers
-are only used for display/seed inputs, never for authorisation or rate limiting.
+are only used for display/seed inputs, never for authorisation or rate limiting. Free-text fields a
+client controls (`replay_errors.error_text`, `browser`, `generator_version`, `reports.reason`) pass
+through `redactIpAddresses()` (`src/lib/moderation-text.ts`) before the insert: IPv4 and IPv6
+literals become `[ip]`, while diagnostic codes, messages, timestamps and the rest of the reason
+are unchanged. Redaction runs before the length cap, so a truncated address can never survive as a
+fragment.
 
-**Rate limits count then record.** Windows are rolling (`post` 5/hour, `load` 60/min, `report`
-20/hour) measured from `rate_events`, and a refused request is not recorded. Count-then-insert is
-not a transaction: a burst can overshoot the cap by the number of requests already in flight. On a
-database error the check fails open (the page must still load) and the write that follows fails on
-its own insert anyway. `rate_events` has no pruning job yet — a nightly delete of rows older than
-a day is the obvious follow-up (v1.1); the index on `(ip_hash, action, created_at)` keeps the
-queries cheap. `POST /api/errors` shares the `report` bucket so `replay_errors` cannot be flooded.
+**Rate limits are one transaction, and writes fail closed.** Windows are rolling (`post` 5/hour,
+`load` 60/min, `report` 20/hour) and both the count and the recorded event live in
+`public.check_rate_limit()` (`supabase/migrations/0002_atomic_rate_and_report.sql`), which takes a
+transaction-scoped advisory lock per `(ip_hash, action)`. A concurrent burst therefore serializes:
+exactly the quota is recorded, never more, and a refused request is not recorded. When the limiter
+itself cannot run, page loads fail open (`degraded: true` — the artwork must still render) and
+every write fails closed: posts, reports and error reports answer `503 LIMITER_UNAVAILABLE` and
+nothing is written. Counting then inserting from the route, with an open failure mode, was the
+old behaviour and is gone.
+
+**Report + auto-hide is one transaction.** `POST /api/moments/[id]/report` calls
+`public.report_moment()`: insert the report (`on conflict do nothing` for the same reporter),
+count the moment's reports and flip `moments.hidden` at 3 — all under a per-moment advisory lock
+and row lock. The route can no longer answer success after a failed hide: either the whole change
+commits or the API answers 500 `REPORT_FAILED`. The response is `{ reported, already_reported,
+hidden }`; `report_count` is not exposed (design-spec §6). `rate_events` has no pruning job yet —
+a nightly delete of rows older than a day is the obvious follow-up (v1.1); the index on
+`(ip_hash, action, created_at)` keeps the queries cheap. `POST /api/errors` shares the `report`
+bucket so `replay_errors` cannot be flooded.
+
+**A new moment only comes from the current generator, with the server's own threshold.**
+`POST /api/moments` accepts only `LATEST_GENERATOR_VERSION` (`isCurrentGenerator`); older
+registered versions stay replay-only. The stored `dwell_threshold_sec` comes from the version's
+creation configuration (`getGenerationConfig` in `src/engine/registry.js`), never from the
+request: a client that sends `dwell_threshold_sec: 5` is still stored with the version's 20 s
+(`src/lib/generation-inputs.ts`). `dwell_sec` (how long the visitor actually waited) and
+`device_type` are real observations and stay client-supplied, bounded. If the audio repair ever
+changes the v1.1.0 recipe, it registers a new version — and that version gets its own
+`GENERATION_CONFIG` entry.
 
 **Weather is cached per city, not per visitor.** One Open-Meteo call per page load, server-side
 only, 2.5 s timeout, cached 10 minutes in memory keyed by `lat.toFixed(1),lon.toFixed(1)` (~11 km),
@@ -792,12 +870,19 @@ plays the vinyl-bar record.
   and `getDrumsOn()` — which is how the headless checks prove the score is audible, that the right
   lane is playing and that the dwell gate opened.
 
-**Zero third-party requests, including the one p5 makes on its own.** p5 2.x's i18n bootstrap
-fetches `./<navigator.language>.json` and then a translation JSON from its jsDelivr path at bundle
-evaluation. `src/lib/vendor-client.ts` seeds `localStorage["<language>-<p5 version>"]` with `{}`
-right before injecting `/vendor/p5.min.js`, which makes p5 take its built-in English messages and
-skip both fetches; `tests/ui.test.mjs` pins that key to `docs/vendor-pins.json` and the browser
-check asserts every non-Storage request stays on our origin. `prefetch={false}` on the `/m/[id]`
+**Zero third-party requests, including the one p5 used to make on its own.** p5 2.x ships an i18n
+loader that, at bundle evaluation, tries to fetch `./<navigator.language>.json` and then a
+translation JSON from its jsDelivr path — and it only skips both when a cached blob exists in
+`localStorage`. A private-mode or storage-blocked browser therefore produced a third-party
+request no matter what the page did. The vendored bundle is now the pinned upstream 2.4.0 bytes
+plus one documented patch (`vendor-patches/p5-2.4.0-disable-runtime-translations.json`) that
+replaces the loader with an already-resolved promise; p5 keeps its built-in English messages.
+`scripts/sync-vendor.mjs` applies the patch, asserts the target matches exactly once, and pins
+both the upstream and the vendored checksums in `docs/vendor-pins.json`; `tests/ui.test.mjs`
+recomputes upstream + patch = vendored and asserts the translation path is absent, and
+`tests/e2e/vendor.spec.ts` drives `/` in Chromium with storage blocked two ways (access throws;
+writes rejected) and asserts the first paint, the reveal and that every request stays on our
+origin. `prefetch={false}` on the `/m/[id]`
 links is deliberate: that route is `force-dynamic` and reads the record store, so a prefetch would
 be an extra database read for every card on `/board` and every thumbnail in `Your moments`. The one
 console *message* left is Tone's own notice that its `AudioContext` was created before a gesture.
@@ -878,8 +963,10 @@ a speed compromise — the suite posts to one Supabase project and one per-IP bu
 
 ## Third-party
 
-- **p5.js 2.4.0** — LGPL-2.1. Unmodified bundle in `public/vendor/p5.min.js`, licence text in
-  `public/vendor/p5.LICENSE.txt`.
+- **p5.js 2.4.0** — LGPL-2.1. Upstream bundle in `public/vendor/p5.min.js` with one documented,
+  pinned modification: p5's runtime translation fetcher is disabled so the library never issues a
+  third-party request (see `vendor-patches/` and `docs/vendor-pins.json`; the upstream checksum is
+  recorded alongside the vendored one). Licence text in `public/vendor/p5.LICENSE.txt`.
 - **Tone.js 15.1.22** — MIT (© 2014-2020 Yotam Mann). Unmodified bundle in `public/vendor/Tone.js`,
   licence text in `public/vendor/Tone.LICENSE.md`.
 - **Weather data** — by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0); the attribution link

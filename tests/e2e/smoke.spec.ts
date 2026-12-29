@@ -2,14 +2,15 @@
 // threshold: mean absolute pixel difference under 2% AND palette hash match").
 //
 // One spec, run twice: the `desktop` project (1280x800) and the `mobile` project (390x844). The
-// seven tests are serial because they tell one story: load `/` → two worlds → edit the message →
-// post → verify the snapshot → force the failure path → revisit. Each test talks to the real
-// Supabase project; `global-setup.ts` clears the local rate-limit budget and `global-teardown.ts`
-// deletes every moment the run posted (message prefixed `e2e-smoke`), so the board stays clean.
+// tests are serial because they tell one story: load `/` → two worlds → edit the message →
+// post → verify the snapshot → force the failure path → revisit. Each test talks to the run's
+// disposable backend; `global-setup.ts` seeds the sentinel + pinned legacy rows on an empty
+// backend and every moment the run posts is recorded in the run ledger (`trackMoment`) so
+// `global-teardown.ts` deletes exactly those ids/keys (see tests/e2e/db.ts).
 
 import { expect, test, type BrowserContext, type Page, type ViewportSize } from '@playwright/test';
 
-import { E2E_MESSAGE_PREFIX } from './db';
+import { E2E_MESSAGE_PREFIX, publicSnapshotUrlPrefix, trackMoment } from './db';
 import {
   measureReplayPixelDiff,
   meanAbsDiff,
@@ -248,6 +249,9 @@ test.describe.serial('Moment smoke', () => {
     const postResponse = await postPromise;
     expect(postResponse.status()).toBe(201);
     posted = (await postResponse.json()).moment as PostedMoment;
+    // The moment exists now: record its exact id + Storage keys in the run ledger so teardown
+    // deletes exactly this row and nothing else.
+    trackMoment(posted, `smoke:${test.info().project.name}#4`);
     console.log(`[e2e] posted ${posted.stamp} (${posted.id}, snapshot_t ${posted.raw_inputs.snapshot_t}s)`);
     expect(posted.generator_version).toBe('v1.1.0');
     // v1.1.0 inputs are stored frozen with the record: device type and the dwell timeline.
@@ -414,7 +418,17 @@ test.describe.serial('Moment smoke', () => {
 
     const thumb = link.locator('img');
     await expect(thumb).toHaveAttribute('src', moment.thumbnail_url);
-    await expect(thumb).toHaveAttribute('src', /^https:\/\/.+\.supabase\.co\/storage\/v1\/object\/public\/snapshots\//);
+    // The stored thumbnail comes from the public snapshot bucket of the configured backend
+    // (https://<ref>.supabase.co/... on the hosted project; the disposable backend's origin here).
+    const bucketPrefix = publicSnapshotUrlPrefix();
+    expect(moment.thumbnail_url.startsWith(bucketPrefix), `${moment.thumbnail_url} must be in ${bucketPrefix}`).toBe(true);
+    expect(moment.thumbnail_url).toMatch(
+      new RegExp(`^${bucketPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${moment.id}/thumb\\.(webp|png)$`),
+    );
+    await expect(thumb).toHaveAttribute(
+      'src',
+      new RegExp(`^${bucketPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${moment.id}/thumb\\.(webp|png)$`),
+    );
     await expect(link.locator('.ym-stamp')).toHaveText(moment.stamp);
     await expect(strip.locator('img')).toHaveCount(1);
 

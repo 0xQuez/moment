@@ -5,8 +5,23 @@
 import type { Page } from '@playwright/test';
 
 import { APP_URL } from './app-url';
+import { assertDisposableBackend } from './db';
 
 const APP_ORIGIN = new URL(APP_URL).origin;
+
+// The configured backend's origin is where the app's own Storage lives. On the hosted project
+// that is `https://<ref>.supabase.co` (also allowed by the `.supabase.co` rule below); against
+// the disposable backend it is that backend's local origin. Nothing else becomes allowed.
+let cachedStorageOrigin: string | null | undefined;
+function storageOrigin(): string | null {
+  if (cachedStorageOrigin !== undefined) return cachedStorageOrigin;
+  try {
+    cachedStorageOrigin = new URL(assertDisposableBackend().url).origin;
+  } catch {
+    cachedStorageOrigin = null;
+  }
+  return cachedStorageOrigin;
+}
 
 /** Hosts that must never appear in any request (the "no CDN" rule, errors named explicitly). */
 export const CDN_HOSTS = [
@@ -23,14 +38,15 @@ export const CDN_HOSTS = [
 
 /**
  * Anything that is not our origin, a `data:`/`blob:` URL or the public `snapshots` bucket on
- * Supabase is an external request. The bucket is allowed because the snapshot and thumbnail
- * images live there (that is the app's own storage, not a CDN).
+ * the configured Supabase backend is an external request. The bucket is allowed because the
+ * snapshot and thumbnail images live there (that is the app's own storage, not a CDN).
  */
 export function isAllowedRequestUrl(url: string): boolean {
   if (url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('about:')) return true;
   try {
     const parsed = new URL(url);
     if (parsed.origin === APP_ORIGIN) return true;
+    if (parsed.origin === storageOrigin()) return true;
     return parsed.hostname.endsWith('.supabase.co');
   } catch {
     return false;
