@@ -37,6 +37,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { publishAudioDiagnostics } from '@/audio/diagnostics.js';
 import { createCathedralAudio } from '@/audio/cathedral.js';
 import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { MomentCanvas, type MomentCanvasHandle } from '@/components/MomentCanvas';
@@ -149,6 +150,8 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
   const canvasRef = useRef<MomentCanvasHandle | null>(null);
   const soundTimerRef = useRef<number | null>(null);
   const errorReportedRef = useRef(false);
+  /** Releases this player's own diagnostics handle; never another player's (identity-checked). */
+  const releaseDiagnosticsRef = useRef<(() => void) | null>(null);
   const onStopRef = useRef(onStop);
   const mutedRef = useRef(muted);
   const forceErrorRef = useRef(false);
@@ -162,6 +165,16 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
     const painted = canvasRef.current?.getTimeSeconds();
     if (typeof painted === 'number' && Number.isFinite(painted)) return painted;
     return momentRef.current.raw_inputs.snapshot_t ?? 0;
+  }, []);
+
+  /**
+   * Publish the read-only diagnostics handle for this score (observational getters only — never
+   * the controller, so the replay gate, the mute and the graph stay the app's own). Replaces this
+   * player's previous handle; the earlier release becomes a no-op.
+   */
+  const publishDiagnostics = useCallback((audio: ScoreController) => {
+    releaseDiagnosticsRef.current?.();
+    releaseDiagnosticsRef.current = publishAudioDiagnostics(audio);
   }, []);
 
   /**
@@ -179,16 +192,17 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
       const built = getGenerator(current.generator_version).buildRecipe(current.raw_inputs) as Recipe;
       const audio = createScoreFor(current.generator_version, { getTimelineSeconds: timelineForCanvas });
       audioRef.current = audio;
-      // Same debug handle `/` exposes, for the automated checks (state + RMS level only).
-      (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
       audio.updateRecipe(built);
       audio.setMuted(mutedRef.current);
       audio.holdSilent(true);
       audio.startFromGesture(); // this tap is the trusted gesture: the context resumes now
+      publishDiagnostics(audio);
     } catch {
       // A missing generator/controller is handled by startReplay's own validation + error report.
       const failed = audioRef.current;
       audioRef.current = null;
+      releaseDiagnosticsRef.current?.();
+      releaseDiagnosticsRef.current = null;
       if (failed) {
         try {
           failed.dispose();
@@ -197,7 +211,7 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
         }
       }
     }
-  }, [timelineForCanvas]);
+  }, [publishDiagnostics, timelineForCanvas]);
 
   useImperativeHandle(ref, () => ({ primeFromTap: primeScoreFromTap }), [primeScoreFromTap]);
 
@@ -232,10 +246,12 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
     }
     const audio = audioRef.current;
     audioRef.current = null;
+    // Drop this player's own handle first (identity-checked: a newer player's handle survives),
+    // then tear the score down.
+    const releaseDiagnostics = releaseDiagnosticsRef.current;
+    releaseDiagnosticsRef.current = null;
+    releaseDiagnostics?.();
     if (!audio) return;
-    // Same debug handle `/` exposes, for the automated checks (state + RMS level only).
-    const scope = window as unknown as Record<string, unknown>;
-    if (scope.__MOMENT_AUDIO__ === audio) delete scope.__MOMENT_AUDIO__;
     try {
       audio.dispose();
     } catch {
@@ -330,11 +346,11 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
         // check above, so this deferred resume rides that trusted activation.
         audio = createScoreFor(current.generator_version, { getTimelineSeconds: timelineForCanvas });
         audioRef.current = audio;
-        (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
         audio.updateRecipe(built);
         audio.setMuted(mutedRef.current);
         audio.holdSilent(true);
         audio.startFromGesture();
+        publishDiagnostics(audio);
       } else {
         // Primed at the tap: the context is already unlocked, output was held silent, and the
         // recipe is the verified one.
@@ -355,7 +371,7 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
       if (runRef.current !== token) return;
       failReplay(error);
     }
-  }, [failReplay, timelineForCanvas]);
+  }, [failReplay, publishDiagnostics, timelineForCanvas]);
 
   // Start / stop follow the parent's `playing` prop (at most one live player on the board).
   useEffect(() => {

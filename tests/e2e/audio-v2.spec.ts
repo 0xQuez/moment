@@ -533,11 +533,22 @@ test.describe.serial('Sound v2 audio regressions', () => {
       await tone.arrived;
       expect(await page.evaluate(() => typeof (window as unknown as { Tone?: unknown }).Tone)).toBe('undefined');
 
+      // A script-dispatched click on the replay control is not a gesture: it must not prime a
+      // score, flip the control, or leave audio state behind (the activation names no event).
+      const toggle = page.locator('[data-live-replay]');
+      await toggle.evaluate((element) => (element as HTMLElement).click());
+      await page.waitForTimeout(300);
+      await expect(toggle, 'an untrusted click changes no control state').toHaveText('Play live replay');
+      expect(
+        await page.evaluate(() => typeof (window as unknown as { __MOMENT_AUDIO__?: unknown }).__MOMENT_AUDIO__),
+        'an untrusted click must not create or prime a score',
+      ).toBe('undefined');
+      await expect(page.locator('.replay-notice')).toHaveCount(0);
+
       // Tap Play live replay while Tone is still loading: the tap's activation is remembered
       // synchronously, before the snapshot gate and the Tone wait finish, so the deferred start
       // needs no second tap. (p5 itself waits for the window load event, which this pending
       // script holds, so the canvas is not asserted until Tone is released.)
-      const toggle = page.locator('[data-live-replay]');
       await toggle.click();
       await expect(toggle).toHaveText('Stop live replay');
       await expect.poll(() => readState(page), { timeout: 5000 }).toBe('waiting');

@@ -36,6 +36,13 @@ import {
 import { DEFAULT_DWELL_THRESHOLD_SEC, dwellGate, isDwellReached, nightScore } from '../src/engine/sound-v2.js';
 import { FIXTURE_A, FIXTURE_B, FIXTURE_C, withOverrides } from './fixtures.mjs';
 import { createVinylBarAudio } from '../src/audio/vinyl-bar.js';
+import { createCathedralAudio } from '../src/audio/cathedral.js';
+import {
+  DIAGNOSTIC_GETTERS,
+  DIAGNOSTICS_GLOBAL,
+  createAudioDiagnostics,
+  publishAudioDiagnostics,
+} from '../src/audio/diagnostics.js';
 import {
   FIRST_GESTURE_KEY,
   firstGestureBootstrapScript,
@@ -856,6 +863,90 @@ const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * so every simulated gesture has to carry the flag a browser would set.
  */
 const trustedKeydown = () => ({ type: 'keydown', isTrusted: true });
+const untrustedKeydown = () => ({ type: 'keydown', isTrusted: false });
+const untrustedPointerdown = () => ({ type: 'pointerdown', isTrusted: false });
+
+/** Deliver an event the way the document listener would see it (all bound listeners, capture). */
+function fireControllerGesture(fake, type, event) {
+  for (const listener of [...(fake.listeners[type] || [])]) listener(event);
+}
+
+test('controller: script-dispatched keydown/pointerdown is ignored before and after Tone is ready', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.attachGestureUnlock();
+      // Before Tone is ready: an untrusted event must not even remember an intent.
+      delete fake.window.Tone;
+      fireControllerGesture(fake, 'keydown', untrustedKeydown());
+      fireControllerGesture(fake, 'pointerdown', untrustedPointerdown());
+      fireControllerGesture(fake, 'keydown', { type: 'keydown' });
+      fireControllerGesture(fake, 'pointerdown', undefined);
+      assert.equal(audio.getState(), 'idle', 'untrusted input must not enter waiting/starting');
+      assert.equal(audio.hasPendingIntent(), false, 'untrusted input must not leave a pending intent');
+      assert.equal(audio.getLevel(), 0, 'untrusted input produces no output');
+      assert.equal(fake.startCalls, 0);
+      assert.equal(fake.listeners.keydown.length, 1, 'the guard keeps the trusted listeners bound');
+      assert.equal(fake.listeners.pointerdown.length, 1);
+
+      // After Tone is ready: the same script-dispatched events are still ignored, even though a
+      // start would now succeed (the gate must not depend on browser autoplay policy).
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      await settle();
+      assert.equal(audio.getState(), 'idle', 'notifyToneReady without a trusted intent changes nothing');
+      assert.equal(fake.startCalls, 0);
+      fireControllerGesture(fake, 'keydown', untrustedKeydown());
+      fireControllerGesture(fake, 'pointerdown', untrustedPointerdown());
+      await settle();
+      assert.equal(audio.getState(), 'idle');
+      assert.equal(audio.hasPendingIntent(), false);
+      assert.equal(audio.getLevel(), 0);
+      assert.equal(fake.startCalls, 0);
+
+      // A real event still opens the door: the guard drops untrusted input, not the entry point.
+      fireControllerGesture(fake, 'keydown', trustedKeydown());
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(fake.startCalls, 1);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('cathedral controller: script-dispatched keydown/pointerdown is ignored before and after Tone is ready', async () => {
+  const fake = makeFakeTone();
+  const audio = createCathedralAudio();
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.attachGestureUnlock();
+      delete fake.window.Tone;
+      fireControllerGesture(fake, 'keydown', untrustedKeydown());
+      fireControllerGesture(fake, 'pointerdown', untrustedPointerdown());
+      fireControllerGesture(fake, 'keydown', { type: 'keydown' });
+      fireControllerGesture(fake, 'pointerdown', undefined);
+      assert.equal(audio.getState(), 'idle', 'untrusted input must not enter waiting/starting');
+      assert.equal(fake.startCalls, 0);
+      assert.equal(fake.listeners.keydown.length, 1, 'the guard keeps the trusted listeners bound');
+      assert.equal(fake.listeners.pointerdown.length, 1);
+
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      await settle();
+      assert.equal(audio.getState(), 'idle');
+      fireControllerGesture(fake, 'keydown', untrustedKeydown());
+      fireControllerGesture(fake, 'pointerdown', untrustedPointerdown());
+      await settle();
+      assert.equal(audio.getState(), 'idle', 'untrusted input after Tone readiness changes nothing');
+      assert.equal(fake.startCalls, 0);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
 
 test('controller: a trusted gesture recorded while Tone loads starts the score when Tone arrives', async () => {
   const fake = makeFakeTone();
@@ -1381,5 +1472,135 @@ test('controller: a later page view in the same document cannot re-adopt the fir
     first.dispose();
     second.dispose();
   }
+});
+
+// ---------- 11. the published browser diagnostics handle (read-only facade) ----------
+
+/**
+ * Everything a controller exposes that starts, gates, mutes, re-feeds or disposes the score. The
+ * browser handle (`window.__MOMENT_AUDIO__`) must never carry any of these: they are the app's
+ * own paths (a trusted gesture, the replay's snapshot gate, the mute preference, the recipe).
+ */
+const CONTROLLER_MUTATORS = [
+  'attachGestureUnlock',
+  'startFromGesture',
+  'notifyToneReady',
+  'holdSilent',
+  'updateRecipe',
+  'setMuted',
+  'setDrumsOn',
+  'freezeDrums',
+  'resetDrumsGate',
+  'dispose',
+];
+
+const VINYL_BAR_HANDLE_GETTERS = [
+  'getActivation',
+  'getDrumsOn',
+  'getLane',
+  'getLevel',
+  'getRumbleLevel',
+  'getState',
+  'hasPendingIntent',
+];
+
+test('diagnostics: the published handle is a frozen getter-only facade, never the controller', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  const scope = {};
+  try {
+    await withFakeBrowser(fake, async () => {
+      const release = publishAudioDiagnostics(audio, scope);
+      const handle = scope[DIAGNOSTICS_GLOBAL];
+      assert.ok(handle, 'the handle is published on the agreed global');
+      assert.notEqual(handle, audio, 'the controller itself is never published');
+      assert.equal(Object.isFrozen(handle), true, 'the handle cannot be extended or overwritten');
+      assert.deepEqual(Object.keys(handle).sort(), VINYL_BAR_HANDLE_GETTERS);
+      assert.deepEqual([...DIAGNOSTIC_GETTERS].sort(), VINYL_BAR_HANDLE_GETTERS);
+      for (const name of CONTROLLER_MUTATORS) {
+        assert.equal(name in handle, false, `the handle must not expose ${name}()`);
+        assert.equal(handle[name], undefined, `${name} must not be reachable from the handle`);
+      }
+      assert.equal('mute' in handle || 'setMute' in handle || 'isMuted' in handle, false);
+      assert.equal(Object.values(handle).includes(audio), false, 'no property is the controller');
+      assert.equal(
+        Object.keys(handle).every((key) => typeof handle[key] === 'function'),
+        true,
+        'every property is one of the observational getters',
+      );
+
+      // Observing changes nothing: the getters read the controller without touching it.
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      assert.equal(handle.getState(), 'idle');
+      assert.equal(handle.hasPendingIntent(), false);
+      assert.equal(handle.getLevel(), 0);
+      assert.equal(handle.getDrumsOn(), false);
+      assert.equal(handle.getActivation().early, false);
+      assert.equal(fake.startCalls, 0, 'reading the handle never starts the score');
+
+      // The app's own path still starts it: the handle only mirrors the controller.
+      audio.attachGestureUnlock();
+      fireControllerGesture(fake, 'keydown', trustedKeydown());
+      await settle();
+      assert.equal(handle.getState(), 'running');
+      assert.equal(handle.hasPendingIntent(), false);
+      assert.equal(handle.getLane(), buildRecipe(FIXTURE_B).sound.lane);
+      assert.equal(fake.startCalls, 1);
+
+      release();
+      assert.equal(DIAGNOSTICS_GLOBAL in scope, false, 'release removes the handle');
+      release();
+      assert.equal(DIAGNOSTICS_GLOBAL in scope, false, 'release is idempotent');
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('diagnostics: the cathedral (v1.0.0) handle carries only the getters that score implements', () => {
+  const audio = createCathedralAudio();
+  const scope = {};
+  publishAudioDiagnostics(audio, scope);
+  const handle = scope[DIAGNOSTICS_GLOBAL];
+  assert.deepEqual(Object.keys(handle).sort(), ['getLevel', 'getState']);
+  for (const name of CONTROLLER_MUTATORS) {
+    assert.equal(name in handle, false, `the cathedral handle must not expose ${name}()`);
+  }
+  assert.equal(handle.getLane, undefined, 'no vinyl-bar getter is invented for the cathedral score');
+  assert.equal(handle.getDrumsOn, undefined);
+  assert.equal(handle.getActivation, undefined);
+  assert.equal(handle.getState(), 'idle');
+  audio.dispose();
+  assert.equal(handle.getState(), 'disposed', 'the getter still reads the controller it closes over');
+
+  // No window (server render, a plain Node import): publication is a silent no-op, not a throw.
+  const missing = createAudioDiagnostics(audio);
+  assert.equal(Object.isFrozen(missing), true);
+  assert.doesNotThrow(() => publishAudioDiagnostics(audio)());
+});
+
+test('diagnostics: releasing one player never clears a different player’s handle', () => {
+  const home = createVinylBarAudio();
+  const replay = createCathedralAudio();
+  const scope = {};
+  const releaseHome = publishAudioDiagnostics(home, scope);
+  const homeHandle = scope[DIAGNOSTICS_GLOBAL];
+  const releaseReplay = publishAudioDiagnostics(replay, scope);
+  const replayHandle = scope[DIAGNOSTICS_GLOBAL];
+  assert.notEqual(homeHandle, replayHandle, 'each publication is its own frozen handle');
+
+  // The homepage player unmounts (or is disposed) while the replay's handle is the published one.
+  releaseHome();
+  assert.equal(scope[DIAGNOSTICS_GLOBAL], replayHandle, 'a stale release must leave the active handle alone');
+  assert.equal(scope[DIAGNOSTICS_GLOBAL].getState(), 'idle', 'the surviving handle is the replay’s');
+
+  // The replay releases its own handle; the stale release stays a no-op afterwards.
+  releaseReplay();
+  assert.equal(DIAGNOSTICS_GLOBAL in scope, false);
+  releaseReplay();
+  releaseHome();
+  assert.equal(DIAGNOSTICS_GLOBAL in scope, false, 'a stale release never deletes a newer handle');
+  home.dispose();
+  replay.dispose();
 });
 

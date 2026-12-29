@@ -20,6 +20,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 
+import { publishAudioDiagnostics } from '@/audio/diagnostics.js';
 import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { AudioToggle } from '@/components/AudioToggle';
 import { ClockSlider } from '@/components/ClockSlider';
@@ -176,11 +177,13 @@ export default function Page() {
       .catch(() => {
         // Audio failure alone never prevents the art from being revealed or posted.
       });
-    // Debug handle for automated checks (state only; nothing on this object makes sound).
-    (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
+    // Diagnostics handle for the headless checks: the read-only facade (observational getters
+    // only — never the controller, so nothing on it can start, gate, mute or dispose the score).
+    const releaseDiagnostics = publishAudioDiagnostics(audio);
     return () => {
       audioRef.current = null;
-      delete (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__;
+      // Identity-checked: a later player's handle is left alone (src/audio/diagnostics.js).
+      releaseDiagnostics();
       audio.dispose();
     };
   }, []);

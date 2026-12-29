@@ -144,10 +144,23 @@ export interface Ledger {
   storageKeys: string[];
   /** ip_hash buckets the suite knowingly wrote to (besides the derived run bucket). */
   rateHashes: string[];
+  /**
+   * Moment ids the run filed a replay error against without having posted them — a pinned legacy
+   * fixture whose replay the suite deliberately failed. Teardown removes `replay_errors` for the
+   * run's own moments and these ids (never the fixtures themselves).
+   */
+  replayErrorMoments: string[];
 }
 
 export function resetLedger(run: RunContext = ensureRunContext()): Ledger {
-  const ledger: Ledger = { runId: run.runId, createdAt: run.startedAt, moments: [], storageKeys: [], rateHashes: [] };
+  const ledger: Ledger = {
+    runId: run.runId,
+    createdAt: run.startedAt,
+    moments: [],
+    storageKeys: [],
+    rateHashes: [],
+    replayErrorMoments: [],
+  };
   writeLedger(run, ledger);
   return ledger;
 }
@@ -158,7 +171,17 @@ export function readLedger(run: RunContext = ensureRunContext()): Ledger {
   if (ledger.runId !== run.runId) {
     throw new Error(`E2E ledger belongs to run ${ledger.runId}, not ${run.runId}: refusing to clean up another run`);
   }
+  ledger.replayErrorMoments ??= [];
   return ledger;
+}
+
+/** Records that the run filed a replay error against a record it did not post (e.g. a fixture). */
+export function trackReplayError(momentId: string): void {
+  const run = ensureRunContext();
+  const ledger = readLedger(run);
+  if (ledger.replayErrorMoments.includes(momentId)) return;
+  ledger.replayErrorMoments.push(momentId);
+  writeLedger(run, ledger);
 }
 
 export function writeLedger(run: RunContext, ledger: Ledger): void {
@@ -535,12 +558,16 @@ export async function cleanupRun(client: SupabaseClient): Promise<CleanupSummary
     runBucketHashes.add(ipHashFor(localIp, run.ipHashSalt));
   }
 
-  // 1. Reports and replay errors attached to the run's moments (exact moment ids).
+  // 1. Reports and replay errors attached to the run's moments (exact moment ids), plus replay
+  //    errors the run knowingly filed against a record it did not post (tracked, exact ids).
   let reports = 0;
   let replayErrors = 0;
   if (momentIds.length > 0) {
     reports = await remove(client, 'reports', (q) => q.in('moment_id', momentIds));
-    replayErrors = await remove(client, 'replay_errors', (q) => q.in('moment_id', momentIds));
+  }
+  const replayErrorIds = [...new Set([...momentIds, ...ledger.replayErrorMoments])];
+  if (replayErrorIds.length > 0) {
+    replayErrors = await remove(client, 'replay_errors', (q) => q.in('moment_id', replayErrorIds));
   }
 
   // 2. The run's rate-limit rows, by exact bucket. Any other hash in the table is not ours.

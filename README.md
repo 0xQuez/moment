@@ -26,7 +26,7 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/engine/prng.js` | Pure JS SHA-256, `hashString()`, sfc32 `createPrng()`, seeded `makeNoise2D()`. |
 | `src/engine/astro.js` | Moon phase from a UTC ISO string, season from month+latitude, local-midnight test. |
 | `src/engine/gen-v1.js` | `deriveSeed`, `buildRecipe`, `renderFrame` and the ten-input maths. **Frozen after the first post.** |
-| `src/engine/gen-v1.1.js` | Generator v1.1.0: the v1.0.0 picture (unchanged, `renderFrame` is v1's) + a new seed (v1.0.0 seed + device type), the vinyl-bar `sound`, the `soundExplanation` row and 11 explanation rows. |
+| `src/engine/gen-v1.1.js` | Generator v1.1.0: keeps the v1.0.0 visuals, the `renderFrame` renderer and the v1.0.0 visual seed (`deriveSeed` is v1's). Device type feeds only a separate sound seed (`deriveSoundSeed`, score identity) and the vinyl-bar `sound`, plus the `soundExplanation` row and 11 explanation rows. |
 | `src/engine/lanes.js` | The six sound lanes, the eleven input weights, and `selectSoundLane()` — the pure, hashed, weighted lane pick with per-input contributions. |
 | `src/engine/sound-v2.js` | `buildSound()`: lane + seed → every number the vinyl-bar score plays; the dwell drum gate (`dwellGate`, `isDwellReached`). |
 | `src/engine/tokens-v1.js` | Frozen copy of the design tokens the engine consumes (generated; see below). |
@@ -45,13 +45,14 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/use-muted.ts` | `useMutedPreference()` hook shared by `/board` and `/m/[id]` (same `moment_muted` key `/` uses). |
 | `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle); no storage priming, no remote request. |
 | `src/lib/first-gesture.js` | The inline pre-hydration bootstrap for `/`: `installFirstGesture()` (also serialized into the SSR HTML by `firstGestureBootstrapScript()`) records the first trusted gesture and creates + resumes an AudioContext inside it, so a key typed on the visible textarea before the client chunks land still starts the score. |
-| `src/lib/trusted-input.ts` | `isTrustedInput(event)`: the one predicate every activation entry point uses — a React synthetic event (through `nativeEvent`) or a native DOM event counts only when the browser's own `isTrusted` is true, so a script-dispatched click or keydown never starts the score. |
+| `src/lib/trusted-input.ts` | `isTrustedInput(event)`: the predicate the React controls share — the mute toggles on `/`, `/board` and `/m/[id]`, the replay play/stop art, `Play live replay`, `Try replay again` and `Try sound again`. A React synthetic event (through `nativeEvent`) or a native DOM event counts only when the browser's own `isTrusted` is true, so a script-dispatched click never flips a control or starts the score. The inline pre-hydration bootstrap (`src/lib/first-gesture.js`) and the two plain-JS document listeners (`src/audio/vinyl-bar.js`, `src/audio/cathedral.js`) make the same `event.isTrusted === true` check themselves; they do not call this helper. |
 | `src/lib/moderation-text.ts` | `redactIpAddresses()` + `sanitizeReportReason()`: free-text moderation/telemetry fields never keep an IP literal. |
 | `src/lib/generation-inputs.ts` | Version-controlled fields of a new record (`device_type`, the server-config `dwell_threshold_sec`, `dwell_sec`). |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
 | `src/audio/cathedral.js` | The v1.0.0 score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. **Superseded 2026-12-29 — kept so the three v1.0.0 moments replay unchanged.** |
-| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb` (decay from the recipe), rare accents (with the storm swell on the canvas's own `t`); gesture unlock with remembered intent (`notifyToneReady`), adoption of a pre-hydration gesture and the context it unlocked (`getActivation`), `holdSilent` for the replay gate, mute, live `updateRecipe`, `setDrumsOn` / `freezeDrums`, `dispose`. |
+| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb` (decay from the recipe), rare accents (with the storm swell on the canvas's own `t`); gesture unlock with remembered intent (`notifyToneReady`), adoption of a pre-hydration gesture and the context it unlocked (`getActivation`), `holdSilent` for the replay gate, mute, live `updateRecipe`, `setDrumsOn` / `freezeDrums`, `dispose`. The controller itself is never published to the page: see `src/audio/diagnostics.js`. |
+| `src/audio/diagnostics.js` | The read-only browser diagnostics handle: `createAudioDiagnostics()` → a frozen object of the observational getters a controller implements (`getState`, `getLevel`, and per score `getLane`, `getDrumsOn`, `hasPendingIntent`, `getRumbleLevel`, `getActivation`), `publishAudioDiagnostics()` installs it at `window.__MOMENT_AUDIO__` and returns an identity-checked release. No mutator (`startFromGesture`, `holdSilent`, `setMuted`, `updateRecipe`, `dispose`, …) is ever on it. |
 | `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`, `ReplayPlayer` (+ its error boundary), `ReportButton`, `SiteHeader`, `MomentDetail`, `MomentLoadError`. |
 | `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
 | `src/app/board/page.tsx` | `/board`: 24-per-page gallery from `/api/moments`, `Load more`, one live player at a time, Report. |
@@ -75,13 +76,15 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
 | `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
-| `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0 (visual seed identical, device only in the sound seed), night pitch/tempo + midnight fifth + wording, the vinyl-bar module and controller (activation intent, rejected/stalled deferred unlock, dispose, drum-gate freeze, output hold, reverb decay from the recipe, storm swell on the visual clock). |
-| `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, the patched p5 pin (upstream bytes + patch = vendored bytes, no remote translation fetch), audio module import-safety. |
+| `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0 (visual seed identical, device only in the sound seed), night pitch/tempo + midnight fifth + wording, the vinyl-bar module and controller (activation intent, rejected/stalled deferred unlock, dispose, drum-gate freeze, output hold, reverb decay from the recipe, storm swell on the visual clock), script-dispatched input ignored by both controllers before and after Tone, and the read-only diagnostics facade (getter-only surface, no mutator, identity-checked release). |
+| `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, the patched p5 pin (upstream bytes + patch = vendored bytes, no remote translation fetch), audio module import-safety, the read-only publication guard (only `src/audio/diagnostics.js` names `__MOMENT_AUDIO__`, both publication sites go through `publishAudioDiagnostics`). |
 | `tests/contracts.test.mjs` | Create-version gate, server-config dwell threshold, pinned v1.0.0 replay identity + snapshot checksums, report-reason redaction. |
 | `tests/fixtures/legacy-v1/` | The three pinned v1.0.0 records (seq 33, 35, 40) with their snapshot + thumbnail bytes and checksums, pulled read-only from the live public API. |
 | `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (10 tests per project): `/` first paint, two worlds, message edit + sound row, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
 | `tests/e2e/audio-v2.spec.ts` | The sound-v2 audio regressions per project: first trusted key/touch while Tone loads (QA-01), posted confirmation staying at the stored drum gate past 20 s (QA-02), the late-201 race, the failed-save draft clock (desktop only, one 20 s wait), stored replay and the replay-tap activation/cancel flow. Tracks its posted moments in the run ledger and resets only the run's own posting budget. |
 | `tests/e2e/legacy-v1.spec.ts` | The v1.0.0 compatibility gate on the pinned fixtures, by exact id (never skipped): stored seed + palette hash, snapshot match inside 2%, ten v1.0.0 rows with no sound row, cathedral score on tap. |
+| `tests/e2e/audio-diagnostics.spec.ts` | The read-only `window.__MOMENT_AUDIO__` handle on the production build: `/` before and after Tone lands and after a trusted gesture, primed and retried replay on a pinned v1.0.0 record — exact getter list (`getState`, `getLevel`, …), no mutator (`startFromGesture`, `holdSilent`, `setMuted`, `updateRecipe`, `dispose`), frozen, zero RMS while gated, handle released on stop. |
+| `tests/e2e/audio-v2-trusted-gate.spec.ts` | The trusted-input gate on its own: script-dispatched keydown/pointerdown stay idle / no pending / zero RMS before and after Tone in permissive Chromium (no `page.evaluate` before the event, which would grant activation), a trusted click control, and one trusted pre-hydration key/tap on Chromium desktop, Chromium Pixel 7 touch and WebKit iPhone 13 touch. |
 | `tests/e2e/vendor.spec.ts` | `/` first paint, reveal and zero external/CDN requests with browser storage unavailable (access throws, and writes rejected). |
 | `tests/e2e/moderation.spec.ts` | Against the real API + isolated backend: report/no-count/duplicate/third-hides, concurrent reports, concurrent post burst vs the quota, window ageing, limiter outage fail-closed vs page-load fail-open, telemetry redaction, create-version + server dwell threshold. |
 | `tests/e2e/{db,run-context,helpers}.ts`, `global-{setup,teardown}.ts` | Disposable-backend gate, per-run ledger of exact ids/keys/hashes, sentinel seed + survival proof, probes, canvas sampling, pixel diff. |
@@ -460,8 +463,11 @@ The owner rejected the cathedral score on 2026-12-29 (*"the current sounds are d
 hollow open-fifth voicings, detuned beating, formant noise that read as a ghostly voice, a long
 reverb wash. The requested direction is **a vinyl bar on a weekday evening** — the site plays a
 record, not an ambient wash. Because v1.0.0 was still unreleased, sound v2 shipped as a **new
-generator version** (`v1.1.0`) rather than an edit: `gen-v1.js`, `src/audio/cathedral.js` and the
-v1.0.0 freeze manifest are untouched, so the three posted v1.0.0 moments (seq 33, 35, 40) replay
+generator version** (`v1.1.0`) rather than an edit: `gen-v1.js`, the cathedral score graph and
+recipe in `src/audio/cathedral.js`, and the v1.0.0 freeze manifest are untouched (one listener
+line in `cathedral.js` did change on 2026-12-29 — `onGesture` now drops an event whose `isTrusted`
+is not true, so a script-dispatched keydown cannot start the score; the graph, the recipe and the
+sound are the same), so the three posted v1.0.0 moments (seq 33, 35, 40) replay
 exactly as before — verified against their stored snapshots (seed + palette hash match, mean pixel
 diff 0.27–0.30%, ten rows, no sound row). New moments are created with `v1.1.0`.
 
@@ -906,7 +912,10 @@ plays the vinyl-bar record.
   `failed` with the listeners still bound, so only a real rejection or stall waits for the next
   trusted gesture. No synthetic event is ever dispatched. Mute ramps the master gain out/in over
   160 ms, persists as `moment_muted` in localStorage, and keeps the graph running so unmute is
-  instant; the unmute click itself is the gesture that starts a still-idle graph. Audio failure
+  instant. On `/` the unmute click itself calls `startFromGesture()` inside that trusted click; on
+  `/board` and `/m/[id]` the click only flips the preference and the replay's effect resumes a
+  still-idle graph on the next render, so that resume is deferred — it rides the trusted click, it
+  is not synchronous with the native event. Audio failure
   never blocks the art.
 - **Only a real gesture starts or resumes the score — after hydration too, not just before it.**
   The pre-hydration bootstrap and both controllers' document listeners apply the same rule: an
@@ -960,14 +969,23 @@ plays the vinyl-bar record.
   what starts the score — not the autoplay policy itself. On a real browser that policy is the
   reason the context is created and resumed inside the gesture rather than deferred.
 - **Diagnostics:** `window.__MOMENT_DEBUG__` carries `{ seed, paletteHash, generatorVersion,
-  tSeconds }` from the canvas, and `window.__MOMENT_AUDIO__` exposes the controller's state plus
-  `getLevel()` (RMS of the last 256 post-limiter samples) — and on the vinyl-bar score `getLane()`,
-  `getDrumsOn()`, `hasPendingIntent()`, `getRumbleLevel()` and `getActivation()` (`{ early, kind,
-  at, contextAdopted, contextState }`, which says whether a pre-hydration gesture started the score
-  and whether Tone is playing in the context that gesture unlocked). `window.__MOMENT_FIRST_GESTURE__`
-  is the bootstrap's own record. Those are how the headless checks prove the score is audible, that
-  the right lane is playing, that the dwell gate opened and that the storm swell follows the visual
-  clock.
+  tSeconds }` from the canvas. `window.__MOMENT_AUDIO__` is a **read-only facade** built by
+  `src/audio/diagnostics.js` (`publishAudioDiagnostics`), never the score controller: a frozen
+  object of the observational getters the score implements — `getState()`, `getLevel()` (RMS of the
+  last 256 post-limiter samples), and on the vinyl-bar score `getLane()`, `getDrumsOn()`,
+  `hasPendingIntent()`, `getRumbleLevel()` and `getActivation()` (`{ early, kind, at,
+  contextAdopted, contextState }`, which says whether a pre-hydration gesture started the score and
+  whether Tone is playing in the context that gesture unlocked). The cathedral (v1.0.0) score
+  publishes only `getState()` and `getLevel()`. No handle carries `startFromGesture`,
+  `attachGestureUnlock`, `notifyToneReady`, `holdSilent`, `updateRecipe`, `setMuted`, `setDrumsOn`,
+  `freezeDrums`, `resetDrumsGate` or `dispose` — a browser script cannot start the score without a
+  gesture, release the replay's silent gate, mute it, feed it a recipe or dispose its graph. Each
+  publication returns an identity-checked release, so stopping or unmounting one player never
+  clears a different player's handle. Every site (`src/app/page.tsx` and both sites in
+  `src/components/ReplayPlayer.tsx`) publishes through the same helper. `window.__MOMENT_FIRST_GESTURE__`
+  is the bootstrap's own record. Those getters are how the headless checks prove the score is
+  audible, that the right lane is playing, that the dwell gate opened and that the storm swell
+  follows the visual clock.
 
 **Zero third-party requests, including the one p5 used to make on its own.** p5 2.x ships an i18n
 loader that, at bundle evaluation, tries to fetch `./<navigator.language>.json` and then a
