@@ -2,9 +2,9 @@
 // identity (seed / palette hash / rare traits), and shaping rows for the public API.
 
 import { computeRareTraits } from '../engine/gen-v1.js';
-import { getGenerator } from '../engine/registry.js';
-import { DEFAULT_DWELL_THRESHOLD_SEC } from '../engine/sound-v2.js';
+import { getGenerationConfig, getGenerator } from '../engine/registry.js';
 import { formatClockHours, formatStamp, isValidTimeZone, round4, wrapHours } from './clock';
+import { versionInputFields } from './generation-inputs';
 
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
 export type DeviceType = 'mobile' | 'tablet' | 'desktop';
@@ -132,11 +132,6 @@ function singleLine(value: unknown, maxChars: number): string {
   return [...cleaned].slice(0, maxChars).join('');
 }
 
-function sanitizeDeviceType(value: unknown): DeviceType {
-  const s = singleLine(value, 16).toLowerCase();
-  return s === 'mobile' || s === 'tablet' ? s : 'desktop';
-}
-
 function sanitizeRhythm(value: unknown): Rhythm {
   const source = asRecord(value);
   const rawIntervals = Array.isArray(source.key_intervals_ms) ? source.key_intervals_ms : [];
@@ -152,13 +147,20 @@ function sanitizeRhythm(value: unknown): Rhythm {
 }
 
 /**
- * Coerce a client-supplied `raw_inputs` blob into the canonical v1.0.0 record: whitelist the
- * fields, bound every number, drop anything unknown, and always re-derive the label from
+ * Coerce a client-supplied `raw_inputs` blob into the canonical record for `version`: whitelist
+ * the fields, bound every number, drop anything unknown, and always re-derive the label from
  * `time_of_day` so the stamp and the seed cannot disagree. `message` must already have passed
  * `validateAndFilterMessage`. Rare flags are filled in later by `applyRareFlags`.
+ *
+ * Server-controlled values come from the version's creation configuration (`getGenerationConfig`),
+ * never from the request: the dwell threshold is the version's own constant, and a client-sent
+ * `dwell_threshold_sec` is ignored. `dwell_sec` (how long the visitor stayed before posting) is a
+ * real observation and stays client-supplied.
  */
-export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
+export function sanitizeRawInputs(raw: unknown, message: string, version: string): RawInputs {
   const source = asRecord(raw);
+  // Fail fast on an unknown version, before any field is derived.
+  getGenerationConfig(version);
 
   const timeOfDay = round4(wrapHours(toFinite(source.time_of_day, 12)));
   const tzRaw = singleLine(source.tz, 64);
@@ -170,7 +172,7 @@ export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
   const moonPhaseRaw = toFinite(source.moon_phase, 0.5);
   const moonPhase = round4(((moonPhaseRaw % 1) + 1) % 1);
 
-  return {
+  const sanitized: RawInputs = {
     time_of_day: timeOfDay,
     local_time_label: formatClockHours(timeOfDay),
     tz,
@@ -190,11 +192,12 @@ export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
     season,
     rare_flags: { full_moon: false, local_midnight: false, first_of_utc_day: false, thunderstorm: false },
     snapshot_t: round4(clamp(toFinite(source.snapshot_t, 0), 0, 86400)),
-    // v1.1.0 inputs: device type and the dwell timeline. Frozen with the rest of the record.
-    device_type: sanitizeDeviceType(source.device_type),
-    dwell_threshold_sec: round4(clamp(toFinite(source.dwell_threshold_sec, DEFAULT_DWELL_THRESHOLD_SEC), 0, 3600)),
-    dwell_sec: round4(clamp(toFinite(source.dwell_sec, 0), 0, 86400)),
+    // Version inputs: device type (client observation), the dwell threshold (the version's
+    // server configuration — a request value is ignored) and dwell_sec (observed time on page).
+    ...(versionInputFields(source, version) as Pick<RawInputs, 'device_type' | 'dwell_threshold_sec' | 'dwell_sec'>),
   };
+
+  return sanitized;
 }
 
 /**

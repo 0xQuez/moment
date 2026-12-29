@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 
-import { hasGenerator } from '@/engine/registry.js';
+import { isCurrentGenerator } from '@/engine/registry.js';
 import {
   assertHashSalt,
   buildVisitorCookie,
@@ -23,7 +23,7 @@ import {
   parseVisitorCookie,
   validateAndFilterMessage,
 } from '@/lib/abuse';
-import { jsonError, NO_STORE, rateLimited, readJsonBody } from '@/lib/http';
+import { jsonError, NO_STORE, rateLimitResponse, readJsonBody } from '@/lib/http';
 import { parseImageDataUrl } from '@/lib/images';
 import {
   applyRareFlags,
@@ -108,14 +108,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const supabase = getSupabaseAdmin();
   const ipHash = hashIp(extractClientIp(request));
   const rate = await checkAndRecordRateLimit(supabase, ipHash, 'post');
-  if (!rate.allowed) return rateLimited(rate.retryAfterSeconds);
+  if (!rate.allowed) return rateLimitResponse(rate);
 
   const body = await readJsonBody(request);
   if (!body) return jsonError(400, 'INVALID_JSON', 'Request body must be a JSON object.');
 
   const version = body.generator_version;
-  if (typeof version !== 'string' || !hasGenerator(version)) {
-    return jsonError(400, 'UNSUPPORTED_GENERATOR_VERSION', 'That generator version is not supported.');
+  // New moments can only be created with the current generator: older versions exist so already
+  // posted records keep replaying with the code that made them, not as a creation target.
+  if (typeof version !== 'string' || !isCurrentGenerator(version)) {
+    return jsonError(400, 'UNSUPPORTED_GENERATOR_VERSION', 'New moments must use the current generator version.');
   }
 
   const rawInputsInput = body.raw_inputs;
@@ -138,7 +140,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const isNewVisitor = visitorCookie === null;
   const visitorHash = hashVisitorId(visitorId);
 
-  const baseRaw = sanitizeRawInputs(rawInputsInput, messageCheck.message);
+  const baseRaw = sanitizeRawInputs(rawInputsInput, messageCheck.message, version);
   const utcDay = new Date().toISOString().slice(0, 10);
   const id = randomUUID();
   const snapshotPath = `${id}/full.${snapshot.ext}`;
