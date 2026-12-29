@@ -1,0 +1,655 @@
+// Moment — sound v2: the six lanes, the deterministic weighted lane pick, the dwell drum gate
+// and the audio parameter snapshot (v1.1.0).
+//
+// Run: npm run test:unit   (node --test tests/*.test.mjs)
+//
+// What this suite protects:
+//   1. the lane roster — six lanes, eleven weighted inputs, maj7/m9/add9 voicings only
+//   2. the pick is provable — pinned hash vectors for eight records; same inputs = same lane
+//   3. one changed input can change the lane — device-only and city-only flips are pinned, and
+//      every one of the eleven inputs is shown to flip the lane somewhere
+//   4. the weights actually are the derivation — score = weight x hashed value, shares sum to 1
+//   5. the audio parameters are a snapshot — one changed number means a new generator version
+//   6. the dwell gate only opens the drum layer — it never changes the lane
+//   7. the v1.1.0 recipe is the v1.0.0 picture + the new seed + the new sound (v1.0.0 untouched)
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { buildRecipe as buildV1 } from '../src/engine/gen-v1.js';
+import { buildRecipe, deriveSeed, GENERATOR_VERSION } from '../src/engine/gen-v1.1.js';
+import {
+  LANES,
+  LANE_INPUT_KEYS,
+  LANE_WEIGHTS,
+  SOUND_LANES,
+  VOICING_INTERVALS,
+  canonicalLaneInputs,
+  normalizeDeviceType,
+  selectSoundLane,
+  soundLaneHash,
+} from '../src/engine/lanes.js';
+import { DEFAULT_DWELL_THRESHOLD_SEC, dwellGate, isDwellReached } from '../src/engine/sound-v2.js';
+import { FIXTURE_A, FIXTURE_B, FIXTURE_C, withOverrides } from './fixtures.mjs';
+import { createVinylBarAudio } from '../src/audio/vinyl-bar.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+
+// ---------- 1. roster ----------
+
+test('lanes: the six lanes and their definitions', () => {
+  assert.deepEqual(SOUND_LANES, ['soul_jazz', 'jazz_funk', 'city_pop', 'mellow_groove', 'soft_house', 'boom_bap']);
+  assert.equal(LANES.length, 6);
+  for (const [i, lane] of LANES.entries()) {
+    assert.equal(lane.index, i, `${lane.id} index`);
+    assert.equal(lane.id, SOUND_LANES[i]);
+    assert.ok(lane.bpm[0] < lane.bpm[1] && lane.bpm[0] >= 70 && lane.bpm[1] <= 130, `${lane.id} bpm range`);
+    assert.ok(lane.swing >= 0 && lane.swing <= 0.35, `${lane.id} swing`);
+    assert.ok(Array.isArray(lane.chordSteps) && lane.chordSteps.length === 8, `${lane.id} chord grid`);
+    assert.ok(lane.chordSteps.some((step) => step === 1), `${lane.id} plays at least one chord per bar`);
+    assert.ok(lane.drums && lane.drums.length > 0, `${lane.id} names a drum pattern`);
+    assert.ok(lane.wah && lane.wah.baseHz && lane.wah.rateHz, `${lane.id} has filter/wah motion`);
+    assert.ok(lane.vinyl && lane.vinyl.crackle && lane.vinyl.wowDepth && lane.vinyl.flutterDepth, `${lane.id} vinyl bed`);
+    assert.ok(lane.reverb && lane.reverb.decaySec && lane.reverb.wet > 0, `${lane.id} room`);
+  }
+  // Drums are native to boom-bap and soft house; the other four wait for the dwell threshold.
+  assert.deepEqual(
+    LANES.filter((lane) => lane.drumsNative).map((lane) => lane.id),
+    ['soft_house', 'boom_bap'],
+  );
+
+  // Warm extensions only: every quality has a third (no hollow open fifth) and a colour tone.
+  assert.deepEqual(Object.keys(VOICING_INTERVALS).sort(), ['add9', 'm9', 'maj7']);
+  for (const [quality, intervals] of Object.entries(VOICING_INTERVALS)) {
+    assert.equal(intervals.includes(3) || intervals.includes(4), true, `${quality} has a third`);
+    assert.ok(intervals.length >= 4, `${quality} has at least four voices`);
+  }
+});
+
+test('lanes: eleven weighted inputs, all positive, device included', () => {
+  assert.equal(LANE_INPUT_KEYS.length, 11);
+  assert.deepEqual(Object.keys(LANE_WEIGHTS).sort(), LANE_INPUT_KEYS.slice().sort());
+  assert.ok(LANE_INPUT_KEYS.includes('device_type'));
+  for (const key of LANE_INPUT_KEYS) {
+    const weight = LANE_WEIGHTS[key];
+    assert.ok(Number.isFinite(weight) && weight > 0, `${key} weight`);
+  }
+  // The weights are the whole story, so their sum is the top of the scale.
+  const total = Object.values(LANE_WEIGHTS).reduce((a, b) => a + b, 0);
+  assert.equal(Math.round(total * 100) / 100, 10.6);
+  assert.equal(Math.round(LANE_WEIGHTS.city * 10), 16, 'city is the heaviest input');
+});
+
+// ---------- 2. pinned lane hash vectors ----------
+
+const VECTORS = [
+  {
+    name: 'A · 7 AM Tokyo desktop',
+    raw: { ...FIXTURE_A, time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'desktop' },
+    lane: 'mellow_groove',
+    hash: 'b007ffca45bf2b02f8a383c47a2535d779b27948f4ca42b74ea377e07ccda7cb',
+    totalScore: 6.1799,
+    runnerUp: 'city_pop',
+  },
+  {
+    name: 'A · 7 AM Tokyo tablet (device-only flip of vector 1)',
+    raw: { ...FIXTURE_A, time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'tablet' },
+    lane: 'soul_jazz',
+    hash: '0f1694f3330716290b2a68135bb39f734d0b83f7b9eb337e0ef744b12d16517c',
+    totalScore: 5.9794,
+    runnerUp: 'mellow_groove',
+  },
+  {
+    name: 'A · 7 AM Tokyo mobile',
+    raw: { ...FIXTURE_A, time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'mobile' },
+    lane: 'mellow_groove',
+    hash: 'ad6f521425483f4e0dcc1b0e2b58916cf3de47fcd7ad27f2a7184cfaef522bf5',
+    totalScore: 5.8635,
+    runnerUp: 'city_pop',
+  },
+  {
+    name: 'B · 7 AM Tokyo desktop',
+    raw: { ...FIXTURE_B, time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'desktop' },
+    lane: 'city_pop',
+    hash: '9101ddf28a39f97e07265ad1943c7e74effb32e79a5ef565c0eb4788799c7a3d',
+    totalScore: 7.1127,
+    runnerUp: 'soul_jazz',
+  },
+  {
+    name: 'B · 7 AM Cape Coral desktop (city-only flip of vector 4)',
+    raw: { ...FIXTURE_B, time_of_day: 7, city: 'Cape Coral', country: 'US', device_type: 'desktop' },
+    lane: 'soul_jazz',
+    hash: '849aaf53f38cb350a6a72be2166bfb108dc81389017a6f0694b7f0002747688d',
+    totalScore: 6.4661,
+    runnerUp: 'city_pop',
+  },
+  {
+    name: 'A · 6 AM Melbourne mobile',
+    raw: { ...FIXTURE_A, time_of_day: 6, city: 'Melbourne', country: 'AU', device_type: 'mobile' },
+    lane: 'boom_bap',
+    hash: '0e79a7c6f964699d8f1797c01cf83cb0883ad74c03f561809c59b745105b9351',
+    totalScore: 6.4509,
+    runnerUp: 'mellow_groove',
+  },
+  {
+    name: 'B · 8 AM Osaka mobile',
+    raw: { ...FIXTURE_B, time_of_day: 8, city: 'Osaka', country: 'JP', device_type: 'mobile' },
+    lane: 'soft_house',
+    hash: '14e671a1ab68acb764b617d13164b489ba7055b39f708fb6a887b4f17aef09c7',
+    totalScore: 5.9733,
+    runnerUp: 'jazz_funk',
+  },
+  {
+    name: 'A · 7 AM Osaka mobile',
+    raw: { ...FIXTURE_A, time_of_day: 7, city: 'Osaka', country: 'JP', device_type: 'mobile' },
+    lane: 'jazz_funk',
+    hash: '01329701fc8566ab7e686a5d08d10ef9d196dfffab3b851ba39fec07d97c52f8',
+    totalScore: 5.9373,
+    runnerUp: 'mellow_groove',
+  },
+];
+
+console.log('\nMoment sound lanes — hash test vectors');
+for (const vector of VECTORS) {
+  console.log(`  ${vector.lane.padEnd(13)} ${vector.hash.slice(0, 16)}…  ${vector.name}`);
+}
+console.log('');
+
+test('lanes: eight pinned hash vectors resolve to their lane and hash', () => {
+  assert.ok(VECTORS.length >= 6, 'at least six vectors');
+  assert.deepEqual(new Set(VECTORS.map((v) => v.lane)), new Set(SOUND_LANES), 'every lane appears in the vectors');
+  for (const vector of VECTORS) {
+    const picked = selectSoundLane(vector.raw);
+    assert.equal(picked.hash, vector.hash, `${vector.name}: hash drifted`);
+    assert.equal(picked.hash, soundLaneHash(vector.raw), `${vector.name}: soundLaneHash disagrees`);
+    assert.equal(picked.lane, vector.lane, `${vector.name}: lane drifted`);
+    assert.equal(picked.runnerUp.lane, vector.runnerUp, `${vector.name}: runner-up drifted`);
+    if (vector.totalScore !== null) {
+      assert.equal(picked.totalScore, vector.totalScore, `${vector.name}: winning score drifted`);
+    }
+    assert.equal(picked.scores[0].lane, picked.lane, `${vector.name}: ranking disagrees with the winner`);
+    assert.equal(picked.scores[0].totalScore, picked.totalScore);
+  }
+});
+
+test('lanes: changing only device type flips the lane (vector 1 -> vector 2)', () => {
+  const desktop = selectSoundLane(VECTORS[0].raw);
+  const tablet = selectSoundLane(VECTORS[1].raw);
+  assert.equal(desktop.lane, 'mellow_groove');
+  assert.equal(tablet.lane, 'soul_jazz');
+  assert.notEqual(desktop.lane, tablet.lane);
+  // Every other input is identical, so only the device term can have moved.
+  const a = canonicalLaneInputs(VECTORS[0].raw);
+  const b = canonicalLaneInputs(VECTORS[1].raw);
+  for (const key of LANE_INPUT_KEYS) {
+    if (key === 'device_type') assert.notDeepEqual(a[key], b[key]);
+    else assert.deepEqual(a[key], b[key], `${key} must be identical in a device-only flip`);
+  }
+  // And the same device record always picks the same lane, rebuilt from a JSON round trip.
+  const roundTripped = JSON.parse(JSON.stringify(VECTORS[1].raw));
+  assert.equal(selectSoundLane(roundTripped).lane, tablet.lane);
+  assert.equal(selectSoundLane(roundTripped).hash, tablet.hash);
+});
+
+test('lanes: changing only city flips the lane (vector 4 -> vector 5)', () => {
+  const tokyo = selectSoundLane(VECTORS[3].raw);
+  const capeCoral = selectSoundLane(VECTORS[4].raw);
+  assert.equal(tokyo.lane, 'city_pop');
+  assert.equal(capeCoral.lane, 'soul_jazz');
+  const a = canonicalLaneInputs(VECTORS[3].raw);
+  const b = canonicalLaneInputs(VECTORS[4].raw);
+  for (const key of LANE_INPUT_KEYS) {
+    if (key === 'city') assert.notDeepEqual(a[key], b[key]);
+    else assert.deepEqual(a[key], b[key], `${key} must be identical in a city-only flip`);
+  }
+});
+
+test('lanes: canonical values normalise the way the seed does', () => {
+  // 24.0 and 0.0 are the same hour; whitespace/case and Unicode form are normalised away.
+  assert.deepEqual(
+    canonicalLaneInputs(withOverrides(FIXTURE_A, { time_of_day: 24 })),
+    canonicalLaneInputs(withOverrides(FIXTURE_A, { time_of_day: 0 })),
+  );
+  assert.deepEqual(
+    canonicalLaneInputs(withOverrides(FIXTURE_A, { city: '  dania beach ', country: 'us' })),
+    canonicalLaneInputs(withOverrides(FIXTURE_A, { city: 'Dania Beach', country: 'US' })),
+  );
+  assert.deepEqual(
+    canonicalLaneInputs({ ...FIXTURE_A, message: 'quiet ocean breeze tonight  ' }),
+    canonicalLaneInputs(FIXTURE_A),
+  );
+  assert.notDeepEqual(
+    canonicalLaneInputs({ ...FIXTURE_A, message: 'quiet ocean breeze tonight!' }),
+    canonicalLaneInputs(FIXTURE_A),
+  );
+  // Missing / unknown device type is a desktop, and every key is always present.
+  assert.equal(normalizeDeviceType(undefined), 'desktop');
+  assert.equal(normalizeDeviceType('WATCH'), 'desktop');
+  assert.equal(normalizeDeviceType(' MOBILE '), 'mobile');
+  assert.deepEqual(Object.keys(canonicalLaneInputs({})).sort(), LANE_INPUT_KEYS.slice().sort());
+  // The version string is part of the hash: a new version can never reuse an old pick.
+  assert.notEqual(soundLaneHash(FIXTURE_A, 'v1.2.0'), soundLaneHash(FIXTURE_A, 'v1.1.0'));
+});
+
+// ---------- 3. the weights are the derivation ----------
+
+test('lanes: score = weight x hashed value, shares sum to 1, the winner is the argmax', () => {
+  const picked = selectSoundLane(VECTORS[0].raw);
+  assert.equal(picked.contributions.length, 11);
+  assert.deepEqual(picked.contributions.map((c) => c.key), LANE_INPUT_KEYS);
+  let scoreSum = 0;
+  let shareSum = 0;
+  for (const entry of picked.contributions) {
+    assert.equal(entry.weight, LANE_WEIGHTS[entry.key]);
+    assert.ok(entry.value >= 0 && entry.value < 1, `${entry.key} value in [0,1)`);
+    assert.ok(Math.abs(entry.score - entry.weight * entry.value) < 0.0002, `${entry.key} score = weight x value`);
+    assert.ok(Math.abs(entry.share - entry.score / picked.totalScore) < 0.0002, `${entry.key} share`);
+    scoreSum += entry.score;
+    shareSum += entry.share;
+  }
+  assert.ok(Math.abs(scoreSum - picked.totalScore) < 0.002, 'the contributions add up to the winning score');
+  assert.ok(Math.abs(shareSum - 1) < 0.002, 'shares sum to 1');
+  // The winner's total is the highest of the six, and the runner-up is second.
+  const totals = picked.scores.map((s) => s.totalScore);
+  assert.equal(totals.length, 6);
+  assert.deepEqual(totals.slice().sort((a, b) => b - a), totals);
+  assert.equal(picked.scores[0].lane, picked.lane);
+  assert.equal(picked.scores[1].lane, picked.runnerUp.lane);
+});
+
+// ---------- 4. every input can change the lane ----------
+
+test('lanes: any single input change can change the lane', () => {
+  // For each of the eleven inputs there is a record where changing only that input flips the
+  // pick. The grid is fixed, so this is reproducible, not random.
+  const bases = [];
+  for (const base of [FIXTURE_A, FIXTURE_B, FIXTURE_C]) {
+    for (const hour of [6, 7, 9, 11, 13, 17, 20, 23]) {
+      for (const [city, country] of [['Tokyo', 'JP'], ['Osaka', 'JP'], ['Cape Coral', 'US'], ['Melbourne', 'AU']]) {
+        for (const device of ['desktop', 'mobile', 'tablet']) {
+          bases.push({ ...base, time_of_day: hour, city, country, device_type: device });
+        }
+      }
+    }
+  }
+  const sweeps = {
+    time_of_day: Array.from({ length: 24 }, (_, i) => i + 0.5),
+    temperature_c: [-10, -4, 0, 4, 8, 12, 16, 20, 24, 28, 32, 38],
+    cloud_cover_pct: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100],
+    rain_mm: [0, 0.5, 1, 2, 3, 4, 5, 6, 8, 12, 20],
+    wind_kph: [0, 2, 5, 9, 14, 20, 26, 34, 44, 60],
+    city: [
+      ['Tokyo', 'JP'],
+      ['Osaka', 'JP'],
+      ['Cape Coral', 'US'],
+      ['Lisbon', 'PT'],
+      ['Melbourne', 'AU'],
+      ['Seoul', 'KR'],
+      ['Lagos', 'NG'],
+      ['Reykjavik', 'IS'],
+      ['Bogota', 'CO'],
+      ['Paris', 'FR'],
+      ['Austin', 'US'],
+      ['Dania Beach', 'US'],
+    ],
+    message: [
+      '',
+      'a',
+      'quiet ocean breeze tonight',
+      'WAIT!!! ARE YOU SEEING THIS?? 🌧️🌧️🌧️',
+      'Slow morning, loud rain.\nStay a while 🌧️',
+      'x'.repeat(140),
+    ],
+    rhythm: [
+      { duration_ms: 0, key_intervals_ms: [], backspaces: 0, char_count: 0 },
+      { duration_ms: 2000, key_intervals_ms: [80, 90, 85, 95], backspaces: 0, char_count: 20 },
+      { duration_ms: 9800, key_intervals_ms: [220, 640, 95, 110, 520, 88, 1300], backspaces: 4, char_count: 38 },
+      { duration_ms: 30000, key_intervals_ms: [1400, 1400, 1400], backspaces: 9, char_count: 20 },
+    ],
+    moon_phase: Array.from({ length: 20 }, (_, i) => i / 20),
+    season: ['spring', 'summer', 'autumn', 'winter'],
+    device_type: ['mobile', 'tablet', 'desktop'],
+  };
+  const apply = (base, key, value) =>
+    key === 'city' ? { ...base, city: value[0], country: value[1] } : { ...base, [key]: value };
+
+  assert.deepEqual(Object.keys(sweeps).sort(), LANE_INPUT_KEYS.slice().sort(), 'every lane input is swept');
+  for (const [key, values] of Object.entries(sweeps)) {
+    let flipped = null;
+    for (const base of bases) {
+      const before = selectSoundLane(base);
+      for (const value of values) {
+        const after = selectSoundLane(apply(base, key, value));
+        if (after.lane !== before.lane) {
+          flipped = `${before.lane} -> ${after.lane}`;
+          break;
+        }
+      }
+      if (flipped) break;
+    }
+    assert.ok(flipped, `${key}: no single-input change ever moved the lane in the sweep`);
+    console.log(`  flip ${key.padEnd(16)} ${flipped}`);
+  }
+});
+
+// ---------- 5. the sound recipe and its snapshot hash ----------
+
+const SOUND_SNAPSHOT = {
+  A: 'cc429ff6748cf814fa6d33afb9dd94370410b63e694506cc063fd573163a6480',
+  B: '8aaafe39711666603dd33209a6cbf2260ab303100d02bb0c2bbc66ae865f8a77',
+  C: '368c9277e8e8df0254abaf0af76b6d2c2bdf8be857f4d8942359d3985115e41c',
+};
+const V11_GOLDEN = {
+  A: {
+    seed: '0a9b0e5653ea3731f48f5827d2ee8f0e36f307c1a5648a963dd78cf7079661b1',
+    paletteHash: '2ab7c72b139d0712ee6ed84832b03d2a959c495121b25f9adad0934892468f78',
+    lane: 'mellow_groove',
+    laneHash: '6524f3067e78f63b57e7b282ee01e9f1cd87f416ecf2f389006f622cbe2ee45c',
+  },
+  B: {
+    seed: '9c4b0b289f5136be20269f6a883716675c22014c2e3b9d4032317924b7808c72',
+    paletteHash: 'cace9b2642028f292ea5a8b21f10b69d58cfeca07b18ca670795330f7ef0b580',
+    lane: 'city_pop',
+    laneHash: 'dc11a0cf59d8fca4f83b2b7ef62d651b829bff7c07fc0e0b0e8183d974073a80',
+  },
+  C: {
+    seed: '62139d7762fe480157807ec9afe76c924d06e5b73ca1003ff4a986eee35edfe3',
+    paletteHash: 'd025f61e2d04e2b4e7711778226de07c2d4fb618fe3f92154b7cc3779ed915d1',
+    lane: 'city_pop',
+    laneHash: 'da040a52227c1b7dd80166d607473e83cea0ee233c74968979c643785f2b6697',
+  },
+};
+
+test('sound: the audio parameter snapshot hashes pin exact values per fixture', () => {
+  for (const [name, fixture] of Object.entries({ A: FIXTURE_A, B: FIXTURE_B, C: FIXTURE_C })) {
+    const recipe = buildRecipe(fixture);
+    assert.equal(sha256(JSON.stringify(recipe.sound)), SOUND_SNAPSHOT[name], `fixture ${name}: sound parameters drifted`);
+    assert.equal(recipe.sound.selection.hash, V11_GOLDEN[name].laneHash);
+    assert.equal(recipe.sound.lane, V11_GOLDEN[name].lane);
+    console.log(`  snapshot ${name}: ${SOUND_SNAPSHOT[name].slice(0, 16)}… (${recipe.sound.lane})`);
+  }
+});
+
+test('sound: every groove element is present and in range', () => {
+  for (const fixture of [FIXTURE_A, FIXTURE_B, FIXTURE_C]) {
+    const recipe = buildRecipe(fixture);
+    const sound = recipe.sound;
+    const lane = LANES[sound.laneIndex];
+    assert.equal(sound.engine, 'vinyl-bar-v2');
+    assert.equal(sound.laneLabel, lane.label);
+    // tempo inside the lane's BPM range
+    assert.ok(sound.tempoBpm >= lane.bpm[0] && sound.tempoBpm <= lane.bpm[1], 'tempo in lane range');
+    assert.equal(sound.swing, lane.swing);
+    // a key, and four chords from the warm voicing set (no bare fifth)
+    assert.ok(Number.isInteger(sound.keyMidi) && sound.keyMidi >= 41 && sound.keyMidi <= 50);
+    assert.equal(sound.chords.length, 4);
+    for (const chord of sound.chords) {
+      assert.ok(['maj7', 'm9', 'add9'].includes(chord.quality), `${chord.name} quality`);
+      assert.deepEqual(chord.midi, VOICING_INTERVALS[chord.quality].map((iv) => sound.keyMidi + 12 + chord.degree + iv));
+      assert.ok(chord.midi.every((n) => n >= 48 && n <= 96), `${chord.name} sits in the Rhodes register`);
+    }
+    assert.equal(sound.chordSteps.length, 8);
+    // bass: one bar of 8th steps x 4 bars, at least one note per bar
+    assert.equal(sound.bass.events.length, 32);
+    for (let bar = 0; bar < 4; bar++) {
+      assert.ok(sound.bass.events.slice(bar * 8, bar * 8 + 8).some(Boolean), `bar ${bar} has a bass note`);
+    }
+    // drums: 16-step grid per voice
+    for (const voice of ['kick', 'snare', 'hat']) {
+      assert.equal(sound.drums[voice].length, 16, `${voice} pattern length`);
+      assert.ok(sound.drums[voice].some((v) => v > 0), `${voice} has at least one hit`);
+      assert.ok(sound.drums[voice].every((v) => v >= 0 && v <= 1));
+    }
+    // wah/filter motion, vinyl bed, room
+    assert.ok(sound.wah.baseHz >= 120 && sound.wah.baseHz <= 8000);
+    assert.ok(sound.wah.rateHz > 0 && sound.wah.depth > 0);
+    assert.equal(sound.vinyl.crackleSteps.length, 32);
+    assert.ok(sound.vinyl.crackleLevel > 0 && sound.vinyl.hissLevel > 0);
+    assert.ok(sound.vinyl.wowDepth > 0 && sound.vinyl.wowRateHz > 0, 'wow');
+    assert.ok(sound.vinyl.flutterDepth > 0 && sound.vinyl.flutterRateHz > 0, 'flutter');
+    assert.ok(sound.reverb.decaySec >= 1 && sound.reverb.decaySec <= 3, 'a short room, not a cathedral tail');
+    assert.ok(sound.reverb.wet > 0 && sound.reverb.wet < 0.4);
+    assert.ok(sound.level > 0 && sound.level <= 1);
+  }
+  // Two different lanes really do render different parameters.
+  const a = buildRecipe(withOverrides(FIXTURE_A, { time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'desktop' }));
+  const b = buildRecipe(withOverrides(FIXTURE_A, { time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'tablet' }));
+  assert.notEqual(a.sound.lane, b.sound.lane);
+  assert.notEqual(JSON.stringify(a.sound.chords), JSON.stringify(b.sound.chords));
+  assert.notEqual(a.sound.tempoBpm, b.sound.tempoBpm);
+});
+
+// ---------- 6. the dwell drum gate ----------
+
+test('dwell: the threshold is 20 s and the gate is a plain comparison', () => {
+  assert.equal(DEFAULT_DWELL_THRESHOLD_SEC, 20);
+  assert.equal(isDwellReached(0), false);
+  assert.equal(isDwellReached(19.999), false);
+  assert.equal(isDwellReached(20), true);
+  assert.equal(isDwellReached(20.001), true);
+  assert.equal(isDwellReached(0, 0), true);
+  assert.equal(isDwellReached(5, 10), false);
+  assert.equal(isDwellReached(Number.NaN, 20), false);
+  assert.equal(isDwellReached(30, undefined), true, 'a missing threshold falls back to 20 s');
+});
+
+test('dwell: the gate defaults to 20 s, honours the stored values, and never re-seeds the lane', () => {
+  const base = { ...FIXTURE_A, time_of_day: 7, city: 'Tokyo', country: 'JP', device_type: 'desktop' };
+  // A non-native lane (mellow groove) waits for the threshold.
+  const before = dwellGate(base, false);
+  assert.deepEqual(before, { thresholdSec: 20, dwellSec: 0, reached: false, drumsNative: false, drumsOn: false });
+  const after = dwellGate({ ...base, dwell_sec: 25 }, false);
+  assert.equal(after.reached, true);
+  assert.equal(after.drumsOn, true);
+  // Stored threshold wins over the default.
+  assert.equal(dwellGate({ ...base, dwell_threshold_sec: 45, dwell_sec: 25 }, false).drumsOn, false);
+  assert.equal(dwellGate({ ...base, dwell_threshold_sec: 45, dwell_sec: 45 }, false).drumsOn, true);
+  // Native lanes (boom-bap, soft house) play drums from the start, gate or not.
+  assert.equal(dwellGate(base, true).drumsOn, true);
+  assert.equal(dwellGate(base, true).drumsNative, true);
+  // Junk is bounded, never throws.
+  assert.equal(dwellGate({ ...base, dwell_sec: -5 }, false).dwellSec, 0);
+  assert.equal(dwellGate({ ...base, dwell_sec: 1e9 }, false).dwellSec, 86400);
+  assert.equal(dwellGate(null, false).thresholdSec, 20);
+
+  // The gate changes ONLY the drum layer: lane, hash, seed, chords, bass, tempo are identical.
+  const dry = buildRecipe({ ...base, dwell_sec: 3, dwell_threshold_sec: 20 });
+  const stayed = buildRecipe({ ...base, dwell_sec: 42, dwell_threshold_sec: 20 });
+  assert.equal(dry.sound.dwell.drumsOn, false);
+  assert.equal(stayed.sound.dwell.drumsOn, true);
+  assert.equal(stayed.sound.lane, dry.sound.lane, 'dwell must not change the lane');
+  assert.equal(stayed.sound.selection.hash, dry.sound.selection.hash, 'dwell must not change the pick hash');
+  assert.equal(stayed.seed, dry.seed, 'dwell must not re-seed');
+  const strip = (sound) => JSON.stringify({ ...sound, dwell: null, selection: { ...sound.selection } });
+  assert.equal(strip(stayed.sound).replace(stayed.sound.lane, ''), strip(dry.sound).replace(dry.sound.lane, ''));
+  const { dwell: _d1, ...restDry } = dry.sound;
+  const { dwell: _d2, ...restStayed } = stayed.sound;
+  assert.equal(JSON.stringify(restDry), JSON.stringify(restStayed), 'only sound.dwell may differ');
+  // Replay rebuilds the identical timeline from the stored values.
+  const replayed = buildRecipe({ ...base, dwell_sec: 42, dwell_threshold_sec: 20 });
+  assert.equal(JSON.stringify(replayed.sound), JSON.stringify(stayed.sound));
+  // A native lane keeps drums on at 0 s.
+  const native = buildRecipe({ ...base, time_of_day: 6, city: 'Melbourne', country: 'AU', device_type: 'mobile', dwell_sec: 0 });
+  assert.equal(native.sound.dwell.drumsNative, true);
+  assert.equal(native.sound.dwell.drumsOn, true);
+});
+
+// ---------- 7. the v1.1.0 recipe ----------
+
+test('v1.1.0: same picture and palette as v1.0.0, new seed, new sound, no cathedral audio block', () => {
+  assert.equal(GENERATOR_VERSION, 'v1.1.0');
+  for (const [name, fixture] of Object.entries({ A: FIXTURE_A, B: FIXTURE_B, C: FIXTURE_C })) {
+    const v1 = buildV1(fixture);
+    const v11 = buildRecipe(fixture);
+    // visual fields are the exact same objects (v1.0.0 fields never move)
+    for (const field of ['palette', 'sky', 'temperatureShift', 'haze', 'grain', 'wind', 'layout', 'scale', 'pulse', 'halo', 'motif', 'midnightWash', 'stormFlash', 'rareTraits', 'mood', 'rhythm']) {
+      assert.equal(JSON.stringify(v11[field]), JSON.stringify(v1[field]), `fixture ${name}: ${field} drifted from v1.0.0`);
+    }
+    assert.equal(v11.paletteHash, v1.paletteHash, `fixture ${name}: palette hash must match v1.0.0`);
+    assert.equal(v11.paletteHash, V11_GOLDEN[name].paletteHash);
+    assert.equal(v11.generatorVersion, 'v1.1.0');
+    assert.equal(v11.seed, V11_GOLDEN[name].seed);
+    assert.notEqual(v11.seed, v1.seed, 'v1.1.0 must never reuse a v1.0.0 seed');
+    assert.equal(v11.seed, deriveSeed(fixture));
+    assert.equal('audio' in v11, false, 'v1.1.0 carries sound, not the v1.0.0 audio block');
+    assert.ok(v11.sound && v11.soundExplanation);
+    // The v1.0.0 generator is untouched: its own seed is still the frozen golden.
+    assert.equal(v1.seed, name === 'A' ? '68f0da626588e3d4ad15fa0b2b8c4eaec013f940fc9bf9c643085c0da5327ed4' : v1.seed);
+  }
+});
+
+test('v1.1.0: device type joins the seed; the other ten inputs hash exactly as v1.0.0 did', () => {
+  const v1 = buildV1(FIXTURE_A).seed;
+  const desktop = deriveSeed({ ...FIXTURE_A, device_type: 'desktop' });
+  const mobile = deriveSeed({ ...FIXTURE_A, device_type: 'mobile' });
+  const tablet = deriveSeed({ ...FIXTURE_A, device_type: 'tablet' });
+  assert.equal(new Set([desktop, mobile, tablet]).size, 3, 'each device type is its own identity');
+  assert.equal(deriveSeed(FIXTURE_A), desktop, 'a missing device type is a desktop');
+  // The v1.0.0 seed is still legible inside the v1.1.0 hash input, so v1.0.0 is not disturbed.
+  assert.equal(
+    deriveSeed({ ...FIXTURE_A, device_type: 'desktop' }),
+    createHash('sha256').update(JSON.stringify(['v1.1.0', v1, 'desktop'])).digest('hex'),
+  );
+  // Unknown / extra fields still change nothing.
+  const noisy = buildRecipe({ ...FIXTURE_A, screen: { width: 1 }, viewport: { w: 2 }, dark_mode: true, device: { type: 'mobile' } });
+  assert.equal(noisy.seed, buildRecipe(FIXTURE_A).seed);
+  assert.equal(JSON.stringify(noisy.sound), JSON.stringify(buildRecipe(FIXTURE_A).sound));
+});
+
+test('v1.1.0: the explanation rows and the plain-language sound row describe what the code computes', () => {
+  const recipe = buildRecipe(FIXTURE_A);
+  assert.equal(recipe.explanations.length, 11);
+  assert.deepEqual(recipe.explanations.map((row) => row.key), [
+    'time_of_day',
+    'temperature_c',
+    'cloud_cover_pct',
+    'rain_mm',
+    'wind_kph',
+    'city',
+    'message',
+    'rhythm',
+    'moon_phase',
+    'season',
+    'device_type',
+  ]);
+  const device = recipe.explanations.find((row) => row.key === 'device_type');
+  assert.equal(device.label, 'Device');
+  assert.equal(device.valueLabel, 'Desktop');
+  assert.match(device.effectText, /weight 0\.8/);
+  // Every input row states its own weight, and the three cathedral sentences are gone.
+  for (const row of recipe.explanations) {
+    const weight = LANE_WEIGHTS[row.key];
+    assert.ok(row.effectText.includes(`weight ${weight}`), `${row.key} must state its weight`);
+    assert.equal(/cathedral|deeper and slower|chords sound/i.test(row.effectText), false, `${row.key} still describes the v1 score`);
+  }
+
+  const sound = recipe.soundExplanation;
+  assert.equal(sound.key, 'sound');
+  assert.equal(sound.label, 'Sound');
+  assert.equal(sound.valueLabel, recipe.sound.laneLabel);
+  assert.equal(sound.lane, recipe.sound.lane);
+  assert.equal(sound.hash, recipe.sound.selection.hash);
+  assert.equal(sound.contributions.length, 11);
+  // Contributions are the same numbers the pick used, sorted by how much they added.
+  const byKey = Object.fromEntries(selectSoundLane(FIXTURE_A).contributions.map((c) => [c.key, c]));
+  for (const entry of sound.contributions) {
+    assert.equal(entry.weight, LANE_WEIGHTS[entry.key]);
+    assert.equal(entry.score, byKey[entry.key].score);
+    assert.equal(entry.share, byKey[entry.key].share);
+    assert.ok(entry.text.includes(`weight ${entry.weight}`), `${entry.key} text`);
+    assert.ok(entry.detail.includes(`${Math.round(entry.share * 100)}%`));
+    assert.equal(entry.text.startsWith(entry.label), true);
+  }
+  const sorted = sound.contributions.map((c) => c.score).slice().sort((a, b) => b - a);
+  assert.deepEqual(sound.contributions.map((c) => c.score), sorted, 'largest contribution first');
+  // The lane name and the dwell rule are stated in plain words.
+  assert.ok(sound.effectText.includes(recipe.sound.laneLabel));
+  assert.ok(sound.effectText.includes(recipe.sound.selection.runnerUp.laneLabel));
+  assert.match(sound.dwellText, /Drums/);
+  assert.match(sound.dwellText, /never change which lane is picked/);
+  assert.equal(sound.dwell.thresholdSec, 20);
+});
+
+// ---------- 8. the vinyl-bar module ----------
+
+test('audio: the vinyl-bar module imports in Node without touching window and exposes its controller', () => {
+  const audio = createVinylBarAudio();
+  for (const method of [
+    'attachGestureUnlock',
+    'startFromGesture',
+    'updateRecipe',
+    'setMuted',
+    'isMuted',
+    'getState',
+    'getLastError',
+    'getLevel',
+    'getLane',
+    'setDrumsOn',
+    'resetDrumsGate',
+    'getDrumsOn',
+    'dispose',
+  ]) {
+    assert.equal(typeof audio[method], 'function', `vinyl-bar audio is missing ${method}()`);
+  }
+  assert.equal(audio.getState(), 'idle');
+  assert.equal(audio.isMuted(), false);
+  assert.equal(audio.getDrumsOn(), false);
+  // No gesture has happened: setting a recipe, muting and opening the gate must be inert.
+  audio.updateRecipe(buildRecipe(FIXTURE_A));
+  audio.setDrumsOn(true);
+  audio.setMuted(true);
+  assert.equal(audio.isMuted(), true);
+  audio.setMuted(false);
+  audio.dispose();
+  assert.equal(audio.getState(), 'disposed');
+
+  // Purely synthesized: no audio files, no IR samples, no URLs, no network.
+  const source = readFileSync(join(ROOT, 'src/audio/vinyl-bar.js'), 'utf8');
+  assert.equal(/https?:\/\//.test(source), false, 'vinyl-bar.js must not reference any URL');
+  assert.equal(/\.(mp3|ogg|wav|m4a|aiff|flac)\b/i.test(source), false, 'vinyl-bar.js must not reference audio files');
+  assert.equal(/fetch\(|XMLHttpRequest/.test(source), false, 'vinyl-bar.js must not fetch anything');
+  assert.ok(source.includes('pointerdown') && source.includes('keydown'), 'first-gesture unlock listens to pointerdown + keydown');
+});
+
+test('audio: the controller reads every lever from recipe.sound', () => {
+  const source = readFileSync(join(ROOT, 'src/audio/vinyl-bar.js'), 'utf8');
+  for (const field of [
+    'tempoBpm',
+    'swing',
+    'chords',
+    'chordSteps',
+    'bass',
+    'drums',
+    'kick',
+    'snare',
+    'hat',
+    'wah',
+    'baseHz',
+    'rateHz',
+    'vinyl',
+    'crackleSteps',
+    'crackleLevel',
+    'hissLevel',
+    'wowRateHz',
+    'wowDepth',
+    'flutterRateHz',
+    'flutterDepth',
+    'reverb',
+    'level',
+    'dwell',
+    'rareEffects',
+    'full_moon',
+    'local_midnight',
+    'thunderstorm',
+  ]) {
+    assert.ok(source.includes(field), `vinyl-bar.js never reads sound.${field}`);
+  }
+  assert.ok(source.includes('T.Vibrato') || source.includes('new T.Vibrato'), 'wow/flutter must be procedurally generated');
+  assert.ok(source.includes('T.AutoFilter'), 'filter/wah must be a Tone.AutoFilter');
+  assert.equal(source.includes('createCathedralAudio'), false, 'the v1 score is never created here');
+});

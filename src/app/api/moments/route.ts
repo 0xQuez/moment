@@ -168,7 +168,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   let inserted: MomentRow | null = null;
   for (const candidateFlag of [true, false]) {
     const raw = applyRareFlags(baseRaw, candidateFlag);
-    const identity = deriveMomentIdentity(raw);
+    const identity = deriveMomentIdentity(raw, version);
     const record = {
       id,
       seed: identity.seed,

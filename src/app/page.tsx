@@ -17,7 +17,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { createCathedralAudio } from '@/audio/cathedral.js';
+import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { AudioToggle } from '@/components/AudioToggle';
 import { ClockSlider } from '@/components/ClockSlider';
 import { ExplanationEditor } from '@/components/ExplanationEditor';
@@ -27,9 +27,11 @@ import { RareBadges } from '@/components/RareBadges';
 import { VendorScripts } from '@/components/VendorScripts';
 import { VinylLoader, type LoaderStatus } from '@/components/VinylLoader';
 import { YourMomentsStrip } from '@/components/YourMomentsStrip';
-import { buildRecipe } from '@/engine/gen-v1.js';
+import { buildRecipe } from '@/engine/gen-v1.1.js';
 import { LATEST_GENERATOR_VERSION } from '@/engine/registry.js';
+import { DEFAULT_DWELL_THRESHOLD_SEC } from '@/engine/sound-v2.js';
 import { wrapHours } from '@/lib/clock';
+import { detectDeviceType, type DeviceType } from '@/lib/device';
 import { readMutedPreference, writeMutedPreference } from '@/lib/prefs';
 import {
   MESSAGE_MAX_CODE_POINTS,
@@ -38,7 +40,15 @@ import {
   normalizeMessageText,
   trimmedCodePointCount,
 } from '@/lib/rhythm';
-import type { ExplanationRow, PublicMoment, Recipe, Rhythm, WorldResponse, YourMoment } from '@/lib/types';
+import type {
+  ExplanationRow,
+  PublicMoment,
+  Recipe,
+  Rhythm,
+  SoundExplanation,
+  WorldResponse,
+  YourMoment,
+} from '@/lib/types';
 
 type LoadState = 'loading' | 'slow' | 'error' | 'ready';
 type Stage = 0 | 1 | 2 | 3;
@@ -109,7 +119,7 @@ export default function Page() {
   const messageRef = useRef<HTMLTextAreaElement | null>(null);
   const postButtonRef = useRef<HTMLButtonElement | null>(null);
   const postedHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const audioRef = useRef<ReturnType<typeof createCathedralAudio> | null>(null);
+  const audioRef = useRef<ReturnType<typeof createVinylBarAudio> | null>(null);
   const recorderRef = useRef<RhythmRecorder | null>(null);
   const requestRef = useRef(0);
   const lastCommittedRef = useRef<string | null>(null);
@@ -117,6 +127,9 @@ export default function Page() {
   const focusPostedHeadingRef = useRef(false);
   const revealStartedRef = useRef(false);
   const revealTimersRef = useRef<number[]>([]);
+  /** `performance.now()` when the reveal began — the dwell clock (PLAN "time spent", v1.1.0). */
+  const revealStartedAtRef = useRef<number | null>(null);
+  const dwellTimerRef = useRef<number | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>('loading');
@@ -124,6 +137,7 @@ export default function Page() {
   const [yourMoments, setYourMoments] = useState<YourMoment[]>([]);
   const [message, setMessage] = useState('');
   const [rhythm, setRhythm] = useState<Rhythm | null>(null);
+  const [deviceType, setDeviceType] = useState<DeviceType>('desktop');
   const [visualReady, setVisualReady] = useState(false);
   const [stage, setStage] = useState<Stage>(0);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -139,7 +153,7 @@ export default function Page() {
   // ---------- score: created once, unlocked by the first trusted gesture ----------
 
   useEffect(() => {
-    const audio = createCathedralAudio();
+    const audio = createVinylBarAudio();
     audioRef.current = audio;
     audio.attachGestureUnlock();
     // Debug handle for automated checks (state only; nothing on this object makes sound).
@@ -149,6 +163,12 @@ export default function Page() {
       delete (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__;
       audio.dispose();
     };
+  }, []);
+
+  // Device type: one of the eleven sound-lane inputs (v1.1.0). Detected after mount so the
+  // server-rendered explanation row never disagrees with the first client render.
+  useEffect(() => {
+    setDeviceType(detectDeviceType());
   }, []);
 
   // Remembered mute preference: `moment_muted` ("true" / "false"), default false.
@@ -232,8 +252,13 @@ export default function Page() {
       local_time_label: active ? clockLabel24(clockTest.hour) : w.local_time_label,
       message,
       rhythm: rhythm ?? neutralRhythm(),
+      device_type: deviceType,
+      dwell_threshold_sec: DEFAULT_DWELL_THRESHOLD_SEC,
+      // The draft has not been posted yet: dwell only advances in the live page (and is stored at
+      // posting time). Replaying a posted moment uses the stored value instead.
+      dwell_sec: 0,
     };
-  }, [world, message, rhythm, clockTest]);
+  }, [world, message, rhythm, clockTest, deviceType]);
 
   const recipe: Recipe | null = useMemo(() => (draftInputs ? buildRecipe(draftInputs) : null), [draftInputs]);
 
@@ -250,6 +275,17 @@ export default function Page() {
     if (loadState !== 'ready' || !visualReady || !hasWorld) return;
     revealStartedRef.current = true;
     setAnnouncement('Your moment is ready.');
+
+    // The dwell clock starts at the reveal: 20 s later the drum layer fades in (v1.1.0). It only
+    // opens the drum gate — the lane, the chords and the seed never move.
+    revealStartedAtRef.current = performance.now();
+    if (dwellTimerRef.current !== null) window.clearTimeout(dwellTimerRef.current);
+    dwellTimerRef.current = window.setTimeout(() => {
+      dwellTimerRef.current = null;
+      audioRef.current?.setDrumsOn(true);
+      setAnnouncement('Drums are in.');
+    }, DEFAULT_DWELL_THRESHOLD_SEC * 1000);
+
     if (reducedMotion) {
       setStage(3);
       return;
@@ -265,6 +301,10 @@ export default function Page() {
     () => () => {
       revealTimersRef.current.forEach((id) => window.clearTimeout(id));
       revealTimersRef.current = [];
+      if (dwellTimerRef.current !== null) {
+        window.clearTimeout(dwellTimerRef.current);
+        dwellTimerRef.current = null;
+      }
     },
     [],
   );
@@ -398,6 +438,10 @@ export default function Page() {
 
     const w = world.world_inputs;
     const text = normalizeMessageText(message).trim();
+    // Time on the page before posting, in seconds, to the millisecond — stored with the moment so
+    // replay rebuilds the same drum timeline. The reveal started the clock.
+    const dwellStartedAt = revealStartedAtRef.current;
+    const dwellSec = dwellStartedAt === null ? 0 : Math.max(0, Math.round((performance.now() - dwellStartedAt) * 1000) / 1e6);
     const raw_inputs = {
       time_of_day: w.time_of_day,
       local_time_label: w.local_time_label,
@@ -418,6 +462,9 @@ export default function Page() {
       season: w.season,
       rare_flags: w.rare_flags,
       snapshot_t: capture.snapshot_t,
+      device_type: deviceType,
+      dwell_threshold_sec: DEFAULT_DWELL_THRESHOLD_SEC,
+      dwell_sec: dwellSec,
     };
 
     const active = typeof document === 'undefined' ? null : document.activeElement;
@@ -457,7 +504,7 @@ export default function Page() {
     } catch {
       setPost({ status: 'error', error: 'Your moment wasn’t posted. Try again.' });
     }
-  }, [canPost, world, message, rhythm, activeRecipe]);
+  }, [canPost, world, message, rhythm, activeRecipe, deviceType]);
 
   // ---------- derived view state ----------
 
@@ -466,6 +513,7 @@ export default function Page() {
   const canvasPaused = !stageDone || motionPaused;
   const canvasFixedTime = frozenMoment ? frozenMoment.raw_inputs.snapshot_t : null;
   const explanations = (activeRecipe?.explanations as ExplanationRow[] | undefined) ?? null;
+  const soundExplanation = (activeRecipe?.soundExplanation as SoundExplanation | undefined) ?? null;
   const rareFlags = activeRecipe?.rareTraits ?? null;
   const weatherFallback = world?.world_inputs.weather_source === 'fallback';
   const revealed = stageDone;
@@ -473,6 +521,12 @@ export default function Page() {
   const handleRetry = useCallback(() => {
     revealTimersRef.current.forEach((id) => window.clearTimeout(id));
     revealTimersRef.current = [];
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+    revealStartedAtRef.current = null;
+    audioRef.current?.resetDrumsGate();
     revealStartedRef.current = false;
     setStage(0);
     setVisualReady(false);
@@ -563,6 +617,7 @@ export default function Page() {
 
           <ExplanationEditor
             explanations={explanations}
+            sound={soundExplanation}
             mode={frozenMoment ? 'summary' : 'draft'}
             message={message}
             messageRef={messageRef}

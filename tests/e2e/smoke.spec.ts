@@ -31,7 +31,15 @@ interface PostedMoment {
   snapshot_url: string;
   thumbnail_url: string;
   generator_version: string;
-  raw_inputs: { message: string; snapshot_t: number; city: string; country: string };
+  raw_inputs: {
+    message: string;
+    snapshot_t: number;
+    city: string;
+    country: string;
+    device_type?: string;
+    dwell_threshold_sec?: number;
+    dwell_sec?: number;
+  };
   flags: Record<string, boolean>;
 }
 
@@ -108,8 +116,8 @@ test.describe.serial('Moment smoke', () => {
     const diff = meanAbsDiff(tokyo.sample, beach.sample);
     console.log(`[e2e] world-vs-world canvas diff ${(diff * 100).toFixed(2)}%`);
 
-    expect(tokyo.generatorVersion).toBe('v1.0.0');
-    expect(beach.generatorVersion).toBe('v1.0.0');
+    expect(tokyo.generatorVersion).toBe('v1.1.0');
+    expect(beach.generatorVersion).toBe('v1.1.0');
     expect(tokyo.canvasWidth).toBe(800);
     expect(tokyo.canvasHeight).toBe(1000);
     expect(tokyo.seed).not.toBe(beach.seed);
@@ -122,19 +130,19 @@ test.describe.serial('Moment smoke', () => {
   });
 
   // ---------------------------------------------------------------------------------------------
-  // 3. Editing one personal input + the ten explanation rows
+  // 3. Editing one personal input + the explanation rows + the sound lane row
   // ---------------------------------------------------------------------------------------------
-  test('3. editing the message changes the seed and the canvas live, and all ten rows render with 8 locked and 2 editable', async () => {
+  test('3. editing the message changes the seed and the canvas live, and the explanation rows render with 9 locked, 2 editable and a sound lane row', async () => {
     await openDraft(page, '/?city=Tokyo&clock=2.5');
 
-    // Ten inputs: eight Locked world rows, Typing rhythm, and the message textarea.
-    await expect(page.locator('.erow')).toHaveCount(9);
-    await expect(page.locator('.chip--locked')).toHaveCount(8);
+    // Eleven v1.1.0 inputs: nine Locked world rows, Typing rhythm, and the message textarea.
+    await expect(page.locator('.erow:not(.erow--sound)')).toHaveCount(10);
+    await expect(page.locator('.chip--locked')).toHaveCount(9);
     await expect(page.locator('[data-chip="editable"]')).toHaveCount(1);
     await expect(page.locator('[data-chip="rhythm"]')).toHaveCount(1);
     await expect(page.locator('textarea')).toHaveCount(1);
 
-    const labels = await page.locator('.erow .erow-label > span:first-child').allTextContents();
+    const labels = await page.locator('.erow:not(.erow--sound) .erow-label > span:first-child').allTextContents();
     expect(labels).toEqual([
       'Typing rhythm',
       'Time of day',
@@ -145,10 +153,12 @@ test.describe.serial('Moment smoke', () => {
       'City',
       'Moon phase',
       'Season',
+      'Device',
     ]);
 
     await expect(page.locator('.erow[data-key="time_of_day"] .erow-value')).toHaveText('02:30 local');
     await expect(page.locator('.erow[data-key="city"] .erow-value')).toHaveText('Tokyo, JP');
+    await expect(page.locator('.erow[data-key="device_type"] .erow-value')).toHaveText(/^(Desktop|Mobile|Tablet)$/);
     await expect(page.locator('.erow[data-key="temperature_c"] .erow-value')).toHaveText(/-?\d+(\.\d)?°C/);
     await expect(page.locator('.erow[data-key="cloud_cover_pct"] .erow-value')).toHaveText(/\d+%/);
     await expect(page.locator('.erow[data-key="rain_mm"] .erow-value')).toHaveText(/\d+(\.\d)? mm/);
@@ -159,6 +169,17 @@ test.describe.serial('Moment smoke', () => {
     await expect(page.locator('.erow[data-key="season"] .erow-value')).toHaveText(/^(Spring|Summer|Autumn|Winter)$/);
     await expect(page.locator('.erow[data-key="rhythm"] .erow-value')).toHaveText('Steady pulse');
     await expect(page.locator('label[for="moment-message"]')).toHaveText('Your message');
+
+    // The v1.1.0 sound lane row: the lane name, all eleven weight/contribution lines, the dwell rule.
+    await expect(page.locator('.erow--sound .erow-value--lane')).toHaveText(
+      /^(Soul jazz|Jazz funk|City pop|Mellow groove|Soft house|Boom-bap)$/,
+    );
+    await expect(page.locator('.erow--sound .sound-contributions li')).toHaveCount(11);
+    await expect(page.locator('.erow--sound .sound-contributions li[data-sound-input="city"]')).toContainText('weight 1.6');
+    await expect(page.locator('.erow--sound .sound-contributions li[data-sound-input="device_type"]')).toContainText(
+      'weight 0.8',
+    );
+    await expect(page.locator('.erow--sound .sound-dwell')).toContainText('never change which lane is picked');
 
     const before = await readDraftSignature(page);
 
@@ -228,6 +249,11 @@ test.describe.serial('Moment smoke', () => {
     expect(postResponse.status()).toBe(201);
     posted = (await postResponse.json()).moment as PostedMoment;
     console.log(`[e2e] posted ${posted.stamp} (${posted.id}, snapshot_t ${posted.raw_inputs.snapshot_t}s)`);
+    expect(posted.generator_version).toBe('v1.1.0');
+    // v1.1.0 inputs are stored frozen with the record: device type and the dwell timeline.
+    expect(['mobile', 'tablet', 'desktop']).toContain(posted.raw_inputs.device_type);
+    expect(posted.raw_inputs.dwell_threshold_sec).toBe(20);
+    expect(posted.raw_inputs.dwell_sec).toBeGreaterThan(0);
 
     await expect(page.locator('#posted-heading')).toHaveText('Moment posted.');
     await expect(page.locator('.posted-block .stamp')).toHaveText(posted.stamp);
@@ -247,12 +273,19 @@ test.describe.serial('Moment smoke', () => {
     await expect(card.locator('[data-report-trigger]')).toHaveAttribute('aria-label', `Report ${posted.stamp}`);
     await expect(page.locator('h1')).toHaveText('Board');
 
-    // /m/[id] shows the stored snapshot and the ten read-only rows.
+    // /m/[id] shows the stored snapshot and the eleven read-only rows plus the sound row.
     await page.goto(`/m/${posted.id}`);
     await expect(page.locator('h1')).toHaveText('Posted moment');
     await expect(page.locator('.detail-meta .stamp')).toHaveText(posted.stamp);
     await expect(page.locator('.replay-image')).toHaveAttribute('src', posted.snapshot_url);
-    await expect(page.locator('.erow--summary')).toHaveCount(10);
+    await expect(page.locator('.erow--summary')).toHaveCount(11);
+    await expect(page.locator('.erow--summary[data-key="device_type"] .erow-value')).toHaveText(
+      /^(Desktop|Mobile|Tablet)$/,
+    );
+    await expect(page.locator('.erow--sound .erow-value--lane')).toHaveText(
+      /^(Soul jazz|Jazz funk|City pop|Mellow groove|Soft house|Boom-bap)$/,
+    );
+    await expect(page.locator('.erow--sound .sound-contributions li')).toHaveCount(11);
     await expect(page.locator('#what-shaped-heading')).toBeVisible();
     await expect(page.locator('#what-shaped-heading + .world-lead')).toHaveText(
       'Recorded when this moment was posted.',
@@ -361,7 +394,7 @@ test.describe.serial('Moment smoke', () => {
     await expect(notice.locator('button')).toHaveText('Try replay again');
     await expect(page.locator('.replay-canvas')).toHaveCount(0);
     // The read-only summary is served from the record, so it is still there.
-    await expect(page.locator('.erow--summary')).toHaveCount(10);
+    await expect(page.locator('.erow--summary')).toHaveCount(11);
   });
 
   // ---------------------------------------------------------------------------------------------
@@ -473,6 +506,24 @@ test.describe.serial('Moment smoke', () => {
         { timeout: 20000 },
       )
       .toBeGreaterThan(0.0005);
+
+    // The v1.1.0 score is the vinyl-bar record: it reports the lane it is playing and its drum gate.
+    const score = await page.evaluate(() => {
+      const audio = (
+        window as unknown as { __MOMENT_AUDIO__?: { getLane(): string | null; getDrumsOn(): boolean } }
+      ).__MOMENT_AUDIO__;
+      return audio ? { lane: audio.getLane(), drumsOn: audio.getDrumsOn() } : null;
+    });
+    console.log(`[e2e] live replay lane ${score?.lane} drums ${score?.drumsOn}`);
+    expect([
+      'soul_jazz',
+      'jazz_funk',
+      'city_pop',
+      'mellow_groove',
+      'soft_house',
+      'boom_bap',
+    ]).toContain(score?.lane);
+    expect(typeof score?.drumsOn).toBe('boolean');
 
     // Stop: the canvas goes, the stored image is back, the score controller is released.
     await toggle.click();

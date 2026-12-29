@@ -8,7 +8,7 @@ import { getGenerator } from '@/engine/registry.js';
 import { isValidUuid } from '@/lib/abuse';
 import { MOMENT_PUBLIC_COLUMNS, toPublicMoment, type MomentRow } from '@/lib/moment-record';
 import { getSupabaseAdmin } from '@/lib/supabase-server';
-import type { ExplanationRow, PublicMoment } from '@/lib/types';
+import type { ExplanationRow, PublicMoment, SoundExplanation } from '@/lib/types';
 
 // One shareable moment, read straight from the frozen record. Dynamic on every request: a hidden
 // moment (3 reports) must stop resolving immediately, and nothing here is cacheable.
@@ -35,17 +35,23 @@ const loadMoment = cache(async (id: string): Promise<LoadResult> => {
 });
 
 /**
- * The ten read-only explanation rows for this record, computed on the server with the generator
+ * The read-only explanation rows for this record, computed on the server with the generator
  * version the moment was posted with. Doing it here (not in the browser) means the summary is
- * still there when the live replay cannot start.
+ * still there when the live replay cannot start. v1.0.0 records have no sound row.
  */
-function summaryFor(moment: PublicMoment): ExplanationRow[] | null {
+function summaryFor(moment: PublicMoment): { explanations: ExplanationRow[] | null; sound: SoundExplanation | null } {
   try {
     const generator = getGenerator(moment.generator_version);
-    const recipe = generator.buildRecipe(moment.raw_inputs) as { explanations?: ExplanationRow[] };
-    return Array.isArray(recipe.explanations) ? recipe.explanations : null;
+    const recipe = generator.buildRecipe(moment.raw_inputs) as {
+      explanations?: ExplanationRow[];
+      soundExplanation?: SoundExplanation;
+    };
+    return {
+      explanations: Array.isArray(recipe.explanations) ? recipe.explanations : null,
+      sound: recipe.soundExplanation ?? null,
+    };
   } catch {
-    return null;
+    return { explanations: null, sound: null };
   }
 }
 
@@ -75,5 +81,12 @@ export default async function MomentPage({ params }: { params: Promise<{ id: str
     );
   }
 
-  return <MomentDetail moment={result.moment} explanations={summaryFor(result.moment)} />;
+  const summary = summaryFor(result.moment);
+  return (
+    <MomentDetail
+      moment={result.moment}
+      explanations={summary.explanations}
+      sound={summary.sound}
+    />
+  );
 }

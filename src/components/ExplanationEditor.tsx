@@ -15,14 +15,16 @@ import type { ReactNode, RefObject } from 'react';
 
 import { RareBadges } from '@/components/RareBadges';
 import { MESSAGE_MAX_CODE_POINTS, codePointCount } from '@/lib/rhythm';
-import type { ExplanationRow, RareFlags } from '@/lib/types';
+import type { ExplanationRow, RareFlags, SoundExplanation } from '@/lib/types';
 
 const WORLD_WEATHER_KEYS = ['time_of_day', 'temperature_c', 'cloud_cover_pct', 'rain_mm', 'wind_kph'];
-const WORLD_PLACE_KEYS = ['city', 'moon_phase', 'season'];
+const WORLD_PLACE_KEYS = ['city', 'moon_phase', 'season', 'device_type'];
 
 export interface ExplanationEditorProps {
   /** The recipe's canonical ten rows; null until the world has loaded and a recipe exists. */
   explanations: ExplanationRow[] | null;
+  /** v1.1.0: the sound-lane row (lane name + every input's weight and contribution). */
+  sound?: SoundExplanation | null;
   mode: 'draft' | 'summary';
   /** Draft: live message text (mirrors the textarea). Summary: the stored message. */
   message: string;
@@ -63,8 +65,41 @@ function WorldRow({ row, chip }: { row: ExplanationRow; chip?: string }) {
   );
 }
 
+/**
+ * The v1.1.0 sound row: the lane the record plays and every input's weight and contribution to
+ * that pick, exactly as `selectSoundLane()` computes them. Rendered in draft and summary modes;
+ * v1.0.0 records have no `sound` and never see this block.
+ */
+function SoundRow({ sound }: { sound: SoundExplanation }) {
+  return (
+    <div className="erow erow--sound" data-key="sound">
+      <dt className="erow-label">
+        <span>{sound.label}</span>
+      </dt>
+      <dd className="erow-value erow-value--lane" data-sound-lane={sound.lane}>
+        {sound.laneLabel}
+      </dd>
+      <dd className="erow-effect">{sound.effectText}</dd>
+      <dd className="erow-sound-contributions">
+        <ul className="sound-contributions" aria-label="Sound lane weights">
+          {sound.contributions.map((entry) => (
+            <li key={entry.key} data-sound-input={entry.key}>
+              <span className="sound-input-label">{entry.label}</span>
+              <span className="sound-input-detail">{entry.detail}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="sound-dwell" data-sound-dwell="1">
+          {sound.dwellText}
+        </p>
+      </dd>
+    </div>
+  );
+}
+
 export function ExplanationEditor({
   explanations,
+  sound = null,
   mode,
   message,
   messageRef,
@@ -110,6 +145,7 @@ export function ExplanationEditor({
               <dd className="erow-effect">{row.effectText}</dd>
             </div>
           ))}
+          {sound ? <SoundRow sound={sound} /> : null}
         </dl>
       </section>
     );
@@ -212,6 +248,11 @@ export function ExplanationEditor({
           ))}
         </dl>
         {weatherFallback ? <p className="world-note">Showing estimated weather.</p> : null}
+        {sound ? (
+          <dl className="erow-list erow-list--sound" aria-label="Sound">
+            <SoundRow sound={sound} />
+          </dl>
+        ) : null}
         <RareBadges flags={badges} includeFirstOfDay={false} />
       </section>
     </div>

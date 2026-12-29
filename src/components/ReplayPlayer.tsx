@@ -28,6 +28,7 @@
 import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { createCathedralAudio } from '@/audio/cathedral.js';
+import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { MomentCanvas } from '@/components/MomentCanvas';
 import { getGenerator, hasGenerator } from '@/engine/registry.js';
 import {
@@ -48,6 +49,17 @@ export const SOUND_BLOCKED_COPY = 'Sound couldn’t start. Replay is silent.';
 
 /** How long after a start attempt we accept a failed audio state as a real failure. */
 const SOUND_CHECK_MS = 1200;
+
+type ScoreController = ReturnType<typeof createVinylBarAudio> | ReturnType<typeof createCathedralAudio>;
+
+/**
+ * A moment keeps the score it was posted with: v1.0.0 played the cathedral pad, everything newer
+ * plays the vinyl-bar record. The controller's surface is the same, so the replay code below does
+ * not care which one it got.
+ */
+function createScoreFor(version: string): ScoreController {
+  return version === 'v1.0.0' ? createCathedralAudio() : createVinylBarAudio();
+}
 
 type Phase = 'snapshot' | 'preparing' | 'live' | 'verify';
 
@@ -108,7 +120,7 @@ export function ReplayPlayer({
   const [announcement, setAnnouncement] = useState('');
 
   const runRef = useRef(0);
-  const audioRef = useRef<ReturnType<typeof createCathedralAudio> | null>(null);
+  const audioRef = useRef<ScoreController | null>(null);
   const soundTimerRef = useRef<number | null>(null);
   const errorReportedRef = useRef(false);
   const onStopRef = useRef(onStop);
@@ -226,7 +238,7 @@ export function ReplayPlayer({
       }
       if (runRef.current !== token) return;
 
-      const audio = createCathedralAudio();
+      const audio = createScoreFor(current.generator_version);
       audioRef.current = audio;
       (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
       audio.updateRecipe(built);

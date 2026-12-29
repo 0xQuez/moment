@@ -63,7 +63,7 @@ for (const [name, golden] of Object.entries(GOLDEN)) {
 }
 console.log('');
 
-const engineSources = ['prng.js', 'astro.js', 'gen-v1.js', 'registry.js', 'tokens-v1.js'];
+const engineSources = ['prng.js', 'astro.js', 'gen-v1.js', 'gen-v1.1.js', 'lanes.js', 'sound-v2.js', 'registry.js', 'tokens-v1.js'];
 
 function readEngine(file) {
   return readFileSync(join(ROOT, 'src/engine', file), 'utf8');
@@ -243,15 +243,24 @@ test('tokens: the frozen engine copy matches docs/design-tokens.json', () => {
   );
 });
 
-test('registry: v1.0.0 resolves to gen-v1 and unknown versions throw', () => {
-  assert.equal(LATEST_GENERATOR_VERSION, 'v1.0.0');
+test('registry: v1.0.0 resolves to gen-v1, v1.1.0 to gen-v1.1 and unknown versions throw', () => {
+  assert.equal(LATEST_GENERATOR_VERSION, 'v1.1.0');
   assert.equal(getGenerator('v1.0.0'), getGenerator(GENERATOR_VERSION));
   assert.equal(hasGenerator('v1.0.0'), true);
+  assert.equal(hasGenerator('v1.1.0'), true);
+  assert.equal(hasGenerator('v1.0.1'), false);
   assert.equal(hasGenerator('v9.9.9'), false);
-  assert.deepEqual(listGenerators(), ['v1.0.0']);
+  assert.deepEqual(listGenerators(), ['v1.0.0', 'v1.1.0']);
   assert.throws(() => getGenerator('v9.9.9'), /Unknown generator version/);
   assert.equal(typeof getGenerator('v1.0.0').buildRecipe, 'function');
   assert.equal(typeof getGenerator('v1.0.0').renderFrame, 'function');
+  assert.equal(typeof getGenerator('v1.1.0').buildRecipe, 'function');
+  assert.equal(typeof getGenerator('v1.1.0').renderFrame, 'function');
+  // v1.1.0 is the new sound; v1.0.0 keeps its cathedral score so old moments replay unchanged.
+  assert.equal(getGenerator('v1.1.0').GENERATOR_VERSION, 'v1.1.0');
+  assert.equal(getGenerator('v1.0.0').GENERATOR_VERSION, 'v1.0.0');
+  assert.equal(typeof getGenerator('v1.1.0').buildRecipe(FIXTURE_A).sound, 'object');
+  assert.equal('sound' in getGenerator('v1.0.0').buildRecipe(FIXTURE_A), false);
 });
 
 // ---------- 4. golden hash vectors ----------
@@ -1119,6 +1128,16 @@ test('freeze: the v1.0.0 engine files still hash to docs/gen-v1-freeze.sha256', 
   // generator for v1.0.0 stays the module the manifest hashes.
   const registry = readFileSync(join(ROOT, 'src/engine/registry.js'), 'utf8');
   assert.match(registry, /gen-v1\.js/, 'registry.js must still register gen-v1.js as the v1.0.0 generator');
-  assert.equal(LATEST_GENERATOR_VERSION, 'v1.0.0', 'v1.0.0 is the only frozen version until a patch file ships');
+  assert.match(registry, /'v1\.0\.0':\s*genV1\b/, 'v1.0.0 must resolve to gen-v1.js, never to a newer module');
   assert.equal(GENERATOR_VERSION, 'v1.0.0', 'gen-v1.js must still declare GENERATOR_VERSION = v1.0.0');
+
+  // v1.1.0 is a NEW version layered on top of the frozen one (it imports gen-v1.js, it does not
+  // edit it). New moments use it; v1.0.0 stays registered for the three posted records.
+  assert.equal(hasGenerator('v1.0.0'), true);
+  assert.equal(hasGenerator(LATEST_GENERATOR_VERSION), true);
+  assert.equal(
+    getGenerator(LATEST_GENERATOR_VERSION).GENERATOR_VERSION,
+    LATEST_GENERATOR_VERSION,
+    'the latest version must resolve to a generator that declares itself',
+  );
 });

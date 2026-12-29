@@ -1,10 +1,13 @@
 // Moment — the frozen moment record: sanitising client `raw_inputs`, deriving the server-side
 // identity (seed / palette hash / rare traits), and shaping rows for the public API.
 
-import { buildRecipe, computeRareTraits } from '../engine/gen-v1.js';
+import { computeRareTraits } from '../engine/gen-v1.js';
+import { getGenerator } from '../engine/registry.js';
+import { DEFAULT_DWELL_THRESHOLD_SEC } from '../engine/sound-v2.js';
 import { formatClockHours, formatStamp, isValidTimeZone, round4, wrapHours } from './clock';
 
 export type Season = 'spring' | 'summer' | 'autumn' | 'winter';
+export type DeviceType = 'mobile' | 'tablet' | 'desktop';
 
 export interface RareFlags {
   full_moon: boolean;
@@ -41,6 +44,12 @@ export interface RawInputs {
   season: Season;
   rare_flags: RareFlags;
   snapshot_t: number;
+  /** v1.1.0+: device type (stored frozen; replay reads the stored value). Absent on v1.0.0 rows. */
+  device_type?: DeviceType;
+  /** v1.1.0+: the dwell threshold the drum layer waits for, in seconds. */
+  dwell_threshold_sec?: number;
+  /** v1.1.0+: time on the page before posting, in seconds. */
+  dwell_sec?: number;
 }
 
 /** Columns the public API reads (note: never `visitor_hash`). */
@@ -123,6 +132,11 @@ function singleLine(value: unknown, maxChars: number): string {
   return [...cleaned].slice(0, maxChars).join('');
 }
 
+function sanitizeDeviceType(value: unknown): DeviceType {
+  const s = singleLine(value, 16).toLowerCase();
+  return s === 'mobile' || s === 'tablet' ? s : 'desktop';
+}
+
 function sanitizeRhythm(value: unknown): Rhythm {
   const source = asRecord(value);
   const rawIntervals = Array.isArray(source.key_intervals_ms) ? source.key_intervals_ms : [];
@@ -176,6 +190,10 @@ export function sanitizeRawInputs(raw: unknown, message: string): RawInputs {
     season,
     rare_flags: { full_moon: false, local_midnight: false, first_of_utc_day: false, thunderstorm: false },
     snapshot_t: round4(clamp(toFinite(source.snapshot_t, 0), 0, 86400)),
+    // v1.1.0 inputs: device type and the dwell timeline. Frozen with the rest of the record.
+    device_type: sanitizeDeviceType(source.device_type),
+    dwell_threshold_sec: round4(clamp(toFinite(source.dwell_threshold_sec, DEFAULT_DWELL_THRESHOLD_SEC), 0, 3600)),
+    dwell_sec: round4(clamp(toFinite(source.dwell_sec, 0), 0, 86400)),
   };
 }
 
@@ -196,19 +214,22 @@ export function applyRareFlags(raw: RawInputs, firstOfUtcDay: boolean): RawInput
 
 /**
  * Server-side identity for a frozen record, computed by the same generator the browser used.
- * `buildRecipe` ignores `weather_code`, `rare_flags`, `snapshot_t` and unknown fields, so the
- * seed here equals the one the client showed.
+ * `version` selects the generator: v1.0.0 derives the ten-input seed, v1.1.0 folds the device
+ * type into the seed. `buildRecipe` ignores `weather_code`, `rare_flags`, `snapshot_t` and
+ * unknown fields, so the seed here equals the one the client showed.
  */
-export function deriveMomentIdentity(raw: RawInputs): {
+export function deriveMomentIdentity(
+  raw: RawInputs,
+  version: string,
+): {
   seed: string;
   paletteHash: string;
   flags: RareFlags;
 } {
-  const recipe = buildRecipe(raw) as {
-    seed: string;
-    paletteHash: string;
-    rareTraits: RareFlags;
+  const generator = getGenerator(version) as {
+    buildRecipe: (inputs: unknown) => { seed: string; paletteHash: string; rareTraits: RareFlags };
   };
+  const recipe = generator.buildRecipe(raw);
   return { seed: recipe.seed, paletteHash: recipe.paletteHash, flags: recipe.rareTraits };
 }
 

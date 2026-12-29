@@ -26,11 +26,15 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/engine/prng.js` | Pure JS SHA-256, `hashString()`, sfc32 `createPrng()`, seeded `makeNoise2D()`. |
 | `src/engine/astro.js` | Moon phase from a UTC ISO string, season from month+latitude, local-midnight test. |
 | `src/engine/gen-v1.js` | `deriveSeed`, `buildRecipe`, `renderFrame` and the ten-input maths. **Frozen after the first post.** |
+| `src/engine/gen-v1.1.js` | Generator v1.1.0: the v1.0.0 picture (unchanged, `renderFrame` is v1's) + a new seed (v1.0.0 seed + device type), the vinyl-bar `sound`, the `soundExplanation` row and 11 explanation rows. |
+| `src/engine/lanes.js` | The six sound lanes, the eleven input weights, and `selectSoundLane()` — the pure, hashed, weighted lane pick with per-input contributions. |
+| `src/engine/sound-v2.js` | `buildSound()`: lane + seed → every number the vinyl-bar score plays; the dwell drum gate (`dwellGate`, `isDwellReached`). |
 | `src/engine/tokens-v1.js` | Frozen copy of the design tokens the engine consumes (generated; see below). |
-| `src/engine/registry.js` | `getGenerator(version)` → the module that renders that version. |
+| `src/engine/registry.js` | `getGenerator(version)` → the module that renders that version (`v1.0.0`, `v1.1.0`). |
 | `src/lib/abuse.ts` | IP/visitor hashing, `moment_vid` cookie, message filter (length, links, slurs), rolling-window rate limits. |
 | `src/lib/weather.ts` | Open-Meteo client (2.5 s timeout, 10 min TTL cache, in-flight de-dupe, stale/fallback) + `?city=` table. |
 | `src/lib/geo.ts` | `?city=` override → Vercel geo headers → Dania Beach fallback. |
+| `src/lib/device.ts` | `detectDeviceType()` → `mobile` \| `tablet` \| `desktop` (the eleventh v1.1.0 input). |
 | `src/lib/moment-record.ts` | Sanitises `raw_inputs`, re-derives seed / palette hash / rare traits, public DTOs, stamp URLs. |
 | `src/lib/images.ts` | Snapshot + thumbnail data-URL validation (PNG/WebP magic bytes, size caps). |
 | `src/lib/clock.ts` | Timezone wall clock, 12-hour labels, `Moment #1,284, Dania Beach, 2:36 AM`. |
@@ -42,7 +46,8 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle) + the p5 i18n fetch guard. |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
-| `src/audio/cathedral.js` | The synthesized score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. |
+| `src/audio/cathedral.js` | The v1.0.0 score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. **Superseded 2026-12-29 — kept so the three v1.0.0 moments replay unchanged.** |
+| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb`, rare accents; gesture unlock, mute, live `updateRecipe`, `setDrumsOn`, `dispose`. |
 | `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`, `ReplayPlayer` (+ its error boundary), `ReportButton`, `SiteHeader`, `MomentDetail`, `MomentLoadError`. |
 | `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
 | `src/app/board/page.tsx` | `/board`: 24-per-page gallery from `/api/moments`, `Load more`, one live player at a time, Report. |
@@ -62,6 +67,7 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `tests/abuse.test.mjs` | Hashing, cookies, message filter, rate limits, clock/stamp, weather cache/fallback, image validation. |
 | `tests/rhythm.test.mjs` | Typing-rhythm rules (intervals, 140 cap, backspaces, clear/replace/refocus, pauses) and the hand-off into `buildRecipe`. |
 | `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
+| `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0, the vinyl-bar module. |
 | `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
 | `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (10 tests per project): `/` first paint, two worlds, message edit, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
 | `tests/e2e/{db,helpers}.ts`, `global-{setup,teardown}.ts` | E2E bookkeeping: clear the local rate-limit budget, delete the run's synthetic moments, probes, canvas sampling, pixel diff. |
@@ -169,6 +175,12 @@ A fix therefore ships as a **new** file, and this manifest is never edited:
 `shasum -a 256 -c docs/gen-v1-freeze.sha256` (or `sha256sum -c` on Linux) checks the same thing by
 hand. Two live moments (`Moment #33, Cape Coral, 5:52 PM` and `Moment #35, Tokyo, 7:52 AM`) were
 posted on the live site before the manifest was committed, so the lock is anchored to real records.
+
+**v1.1.0 is a new version, not a patch.** The 2026-12-29 sound revision added `gen-v1.1.js`, which
+*imports* `gen-v1.js` (the picture, the v1.0.0 seed and the v1.0.0 palette hash are literally its
+output) instead of copying or editing it — so `gen-v1-freeze.sha256` still hashes the same bytes, the
+`'v1.0.0'` registry entry still points at `gen-v1.js`, and `LATEST_GENERATOR_VERSION` moved to
+`v1.1.0` for new posts.
 
 ### The nightly replay check
 
@@ -320,7 +332,9 @@ Everything cut from v1 sits on the same stored record and needs no migration: sh
 the live visitor count (a `presence` table + a poll endpoint), per-city reverb, pointer motion,
 hesitation, repeat-visit tracking, browser language, theme, the WebGL shader layer, and the video
 clip. Two operational follow-ups belong with them: scheduled `rate_events` pruning (above) and a
-`replay_errors` review loop, since the fallback path already files structured rows there.
+`replay_errors` review loop, since the fallback path already files structured rows there. (The
+`v1.1.0` generator version in the registry is the sound revision — sound v2, device input, dwell
+drums — not this product cut list.)
 
 ## Pins
 
@@ -382,6 +396,162 @@ version or checksum drift and records the result in [`docs/vendor-pins.json`](./
 - **Versioning** — `gen-v1.js` is frozen the moment the first moment is posted. A fix ships as
   `gen-v1.0.1.js` registered in `registry.js`; old records keep their version, and `getGenerator()`
   throws rather than rendering an unknown version with the wrong code.
+
+`v1.1.0` (below) is the latest version: new moments carry device type, the dwell timeline and the
+vinyl-bar `sound`, so their `raw_inputs` are the v1.0.0 ten plus `device_type`,
+`dwell_threshold_sec` and `dwell_sec`, and their recipe has `sound` + `soundExplanation` instead of
+the v1.0.0 `audio` block. v1.0.0 records are unaffected.
+
+## Sound v2 (v1.1.0) — the vinyl-bar record
+
+The owner rejected the cathedral score on 2026-12-29 (*"the current sounds are discomforting"*):
+hollow open-fifth voicings, detuned beating, formant noise that read as a ghostly voice, a long
+reverb wash. The requested direction is **a vinyl bar on a weekday evening** — the site plays a
+record, not an ambient wash. Because v1.0.0 was still unreleased, sound v2 shipped as a **new
+generator version** (`v1.1.0`) rather than an edit: `gen-v1.js`, `src/audio/cathedral.js` and the
+v1.0.0 freeze manifest are untouched, so the three posted v1.0.0 moments (seq 33, 35, 40) replay
+exactly as before — verified against their stored snapshots (seed + palette hash match, mean pixel
+diff 0.27–0.30%, ten rows, no sound row). New moments are created with `v1.1.0`.
+
+### What plays
+
+Every v1.1.0 moment plays one of six lanes. A lane fixes its tempo range, swing, chord grid, bass
+pattern and drum pattern; the seed then resolves the numbers inside the lane's ranges (tempo, key,
+progression, wah rate, crackle density, wow/flutter, room).
+
+| Lane | Id | BPM | Swing | Chords per bar (8th grid) | Bass | Drums | Drums from the start |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Soul jazz | `soul_jazz` | 86–100 | 0.16 | 3 stabs | walking | brush kit | no |
+| Jazz funk | `jazz_funk` | 100–116 | 0.12 | 3 syncopated | syncopated | busy hats | no |
+| City pop | `city_pop` | 100–118 | 0.08 | 4 stabs | octave pulse | gated backbeat | no |
+| Mellow groove | `mellow_groove` | 80–96 | 0.18 | 2 long chords | long roots | soft kick | no |
+| Soft house | `soft_house` | 114–124 | 0.05 | 2 offbeat chords | offbeat pulse | four-on-the-floor | **yes** |
+| Boom-bap | `boom_bap` | 82–94 | 0.22 | 2 heavy chords | root–fifth | boom-bap kit | **yes** |
+
+Chord voicings are the warm extensions from the brief: `maj7` `[0,4,7,11]`, `m9` `[0,3,7,10,14]`,
+`add9` `[0,4,7,14]` — every chord has a third and a colour tone, none is a bare fifth. Progressions
+are four diatonic chords per loop from one of four templates (IV–ii–I–vi, I–vi–ii–V, I–IV–ii–vi,
+vi–ii–V–I) in one of six warm keys (F2…D3), so a lane is always in tune with itself.
+
+Graph, all Tone.js and no audio files (`src/audio/vinyl-bar.js`):
+
+| Part | Synthesis |
+| --- | --- |
+| Chords | `PolySynth(FMSynth)` sine carrier + sine modulator, long decay → `AutoFilter` (`lowpass -24`, wah or slow sweep 0.04–0.4 Hz) → `Tone.Reverb` (1.2–2.6 s, wet 0.16–0.24) |
+| Bass | `MonoSynth` saw + lowpass envelope, 8-step pattern per bar; a sine sub an octave down on beat 1 when `local_midnight` |
+| Drums | `MembraneSynth` kick, `NoiseSynth` snare (bandpass 1.9 kHz), `NoiseSynth` hat (highpass 7.2 kHz) → `drumGate` |
+| Bell | a quiet sine an octave above the top chord note when `full_moon` |
+| Vinyl | pink-noise hiss (bandpass 3.4 kHz) + `NoiseSynth` crackle pops driven by a stored 32-step velocity pattern |
+| Rumble | brown-noise lowpass swell, phase-locked to the visual thunderstorm flash |
+| Master | `sumBus` → `Vibrato` (wow 0.38–0.7 Hz) → `Vibrato` (flutter 5.2–7.8 Hz) → master gain → `Limiter(-1)` → out |
+
+No melody and no lyric is generated, from the message or otherwise: the six lanes play chord
+voicings, bass and drums, and the message only enters the lane pick (as length + mood signature).
+The `AudioToggle` mute is the same remembered `moment_muted` key; sound still starts on the first
+trusted gesture (typing counts) and there is still no "enable sound" dialog.
+
+### The lane pick (deterministic, weighted, provable)
+
+`selectSoundLane(raw_inputs)` in `src/engine/lanes.js` is pure (no clock, no platform randomness, no
+network). For every input `i` with a fixed weight `w_i`, and every lane `l`:
+
+```
+r(i, l)  = first 32 bits of SHA-256([version, 'lane-roll', laneId, inputKey, canonicalValue]) / 2^32
+score(l) = Σ_i w_i × r(i, l)
+lane     = argmax score(l)          (ties — never observed — break on lane order)
+```
+
+| Input | Weight | What is hashed |
+| --- | --- | --- |
+| City | 1.6 | `[city lowercased, country uppercased]` |
+| Time of day | 1.4 | hour, 4 decimals, wrapped mod 24 |
+| Message | 1.2 | `[length, scale, charVariety, punctuation, capsRatio, emoji]` — the mood signature |
+| Typing rhythm | 1.0 | `[pulseRate, jitter, wpm, meanPauseMs, backspaceRatio, hasIntervals]` |
+| Temperature | 0.9 | °C, 4 decimals |
+| Rain | 0.9 | mm, 4 decimals |
+| Cloud cover | 0.8 | %, 0–100 |
+| Device | 0.8 | `mobile` \| `tablet` \| `desktop` |
+| Wind | 0.7 | `[speed km/h, direction °]` |
+| Season | 0.7 | `spring` \| `summer` \| `autumn` \| `winter` |
+| Moon phase | 0.6 | 0–1, 4 decimals |
+
+The pick also returns the per-input `value = r(i, lane)`, `score = w_i × value` and
+`share = score / total` for the lane that won, plus a stable `hash` over the version, the weights
+and all canonical input values. Those are what the explanation screen prints.
+
+Pinned hash vectors (`tests/sound.test.mjs`; `node --test tests/sound.test.mjs` prints them):
+
+| Vector | Lane | Pick hash (first 16) | Score | Runner-up |
+| --- | --- | --- | --- | --- |
+| A · 7 AM Tokyo desktop | Mellow groove | `b007ffca45bf2b02…` | 6.18 | City pop 5.74 |
+| A · 7 AM Tokyo **tablet** | **Soul jazz** | `0f1694f333071629…` | 5.98 | Mellow groove 5.76 |
+| A · 7 AM Tokyo mobile | Mellow groove | `ad6f521425483f4e…` | 5.86 | City pop 5.55 |
+| B · 7 AM Tokyo desktop | City pop | `9101ddf28a39f97e…` | 7.11 | Soul jazz 6.40 |
+| B · 7 AM **Cape Coral** desktop | **Soul jazz** | `849aaf53f38cb350…` | 6.47 | City pop 6.36 |
+| A · 6 AM Melbourne mobile | Boom-bap | `0e79a7c6f964699d…` | 6.45 | Mellow groove 6.35 |
+| B · 8 AM Osaka mobile | Soft house | `14e671a1ab68acb7…` | 5.97 | Jazz funk 5.96 |
+| A · 7 AM Osaka mobile | Jazz funk | `01329701fc8566ab…` | 5.94 | Mellow groove 5.91 |
+
+Rows 1→2 change **only the device type** and the lane flips (Mellow groove → Soul jazz); rows 4→5
+change **only the city** and the lane flips (City pop → Soul jazz). The same suite sweeps all
+eleven inputs over a fixed grid of records and asserts that each one flips the lane somewhere — the
+"any single input change can change the lane" rule is a test, not a claim. The audio parameters are
+snapshotted too: `SHA-256(JSON.stringify(recipe.sound))` is pinned per fixture
+(`cc429ff6…`, `8aaafe39…`, `368c9277…`), so any change to a groove number needs a new version.
+
+**Trade-off — weighted hash draw, not an editorial table.** "Rain means jazz" would read nicely but
+cannot promise that every input can change the pick, hides the rules where nobody can inspect them,
+and cannot be explained honestly without listing secret rules. Here the weights are the whole story
+and the explanation screen states the actual arithmetic. The cost is that the pick is not musically
+"about" the weather — the lane is a draw with fixed odds per input, not an interpretation.
+
+### The sound row on the explanation screen
+
+`recipe.soundExplanation` adds one row (`data-key="sound"`) in draft and summary modes: the lane
+name, the sentence describing the formula with the winning and runner-up scores, then all eleven
+inputs sorted by contribution —
+
+```
+City — weight 1.6 × 0.69 = 1.11 (17% of the winning score)
+Typing rhythm — weight 1 × 0.84 = 0.84 (13% of the winning score)
+…
+Device — weight 0.8 × 0.39 = 0.31 (5% of the winning score)
+```
+
+— followed by the dwell rule ("Drums come in after 20 s on the page. Drums never change which lane
+is picked."). Every explanation row states its own weight, and the three v1.0.0 sentences that
+described the cathedral score ("deeper and slower at night", "how wide and long the chords sound",
+"how the image and sound pulse") are replaced in v1.1.0 so the copy matches the code. v1.0.0 records
+keep their ten rows and show no sound row.
+
+### Dwell drums (time spent)
+
+The live dwell clock starts at the reveal. At **20 s** (`dwell_threshold_sec`) the drum bus fades in
+over 1.2 s; nothing else moves — no re-seed, no lane change, no chord change (asserted: only
+`sound.dwell` differs between a 3 s and a 42 s record). Boom-bap and soft house are drum-native, so
+their groove plays drums from the start and the gate adds nothing to them; the other four lanes
+bring the kit in at the threshold. `dwell_threshold_sec` and `dwell_sec` (time on the page before
+posting, to the millisecond) are stored in `raw_inputs` at creation, and replay rebuilds the same
+timeline from the stored values (`sound.dwell.drumsOn`). The gate is `isDwellReached(dwellSec,
+thresholdSec)`: `elapsed >= threshold`, nothing more.
+
+### Device type comes back
+
+Device type is the eleventh input again (PLAN amendment Q12): `detectDeviceType()` reads the user
+agent first, then a coarse pointer / `maxTouchPoints` plus viewport width, and falls back to
+`desktop` (which is what any server render and headless Chromium see). The server re-validates it in
+`sanitizeRawInputs` (`mobile` \| `tablet` \| anything-else-is-desktop), it is stored frozen, and
+replay reads the stored value — a device change on the client can never rewrite a posted moment.
+
+### v1.1.0 seed and identity
+
+`deriveSeed(raw_inputs)` for v1.1.0 = `SHA-256([ 'v1.1.0', <v1.0.0 seed>, device_type ])`. The
+ten original inputs are hashed exactly as v1.0.0 hashed them and only the version string and the
+device type are new, so the v1.0.0 seed stays legible inside the new one and v1.0.0 records keep
+their identity. `paletteHash` is the v1.0.0 palette hash unchanged: the palette object *is* the
+v1.0.0 palette, and the replay gate compares the hash against the stored value. `POST /api/moments`
+now derives the seed/palette with `getGenerator(generator_version)` instead of hard-coding gen-v1,
+so a v1.1.0 post is accepted with the client's own seed.
 
 ## Design choices and trade-offs
 
@@ -585,7 +755,7 @@ other query params untouched) — no `/api/world` refetch, no focus shift. `24.0
 `24:00 local` and renders hour 0. Posting is unavailable while the preview is on and the draft
 survives both entry and exit.
 
-**The score is a fixed graph whose levers all come from `recipe.audio`.** Detuned drone (three
+**The v1.0.0 score (still used by the three v1.0.0 records) is a fixed graph whose levers all come from `recipe.audio`.** Detuned drone (three
 oscillators ±cents) through a slow `Tone.AutoFilter` lowpass; four pad layers × three voices
 (root/tritone-ish/top spread by `chordWidth`, layer count from `padLayers`) through a lowpass and
 two breathing gains; pink noise through three bandpass formants for the choir; one `Tone.Reverb`
@@ -593,16 +763,22 @@ whose impulse response is generated locally (decay from `reverbDecaySec`, wet fr
 full-moon shimmer, local-midnight deep fifth and the thunderstorm rumble (sine-squared swell per
 8 s cycle) as enable-ramped accents. Night moves every pitch toward `2/3` and slows the swell pace
 toward `1.3×` via `nightPitchMultiplier` / `tempoMultiplier`; the typing pulse LFO
-(`pulseBpm / 60`, ±1.2 dB on the pad bus) deliberately carries no night multiplier.
+(`pulseBpm / 60`, ±1.2 dB on the pad bus) deliberately carries no night multiplier. **The cathedral
+score is superseded for new moments** — see "Sound v2 (v1.1.0)" above; `ReplayPlayer` picks the
+controller by generator version (`v1.0.0` → cathedral, `v1.1.0` → vinyl-bar), and `/` only ever
+plays the vinyl-bar record.
 
-- **Tone.js semantics that shaped the graph:** connecting a signal *into* a Tone Param makes it a
+- **Tone.js semantics that shaped the graphs:** connecting a signal *into* a Tone Param makes it a
   pass-through (Tone zeroes its intrinsic value and marks Signals `overridden`, and ramping an
-  overridden Signal throws `Value must be within [0, 0]`). Every LFO therefore carries the
-  absolute gain range (e.g. 0.852..1.148 for ±1.2 dB), nothing writes to a modulated `.gain`, and
-  the drone cutoff is an `AutoFilter` rather than an LFO wired into a `Filter.frequency`.
-- **Live updates never click:** continuous parameters slew over 160 ms; `Tone.Reverb` regenerates
-  its impulse response whenever `decay` changes, so the new tail is rendered 400 ms after typing
-  settles (and only when the value moved by ≥ 0.3 s).
+  overridden Signal throws `Value must be within [0, 0]`). The cathedral LFOs therefore carry the
+  absolute gain range and its drone cutoff is an `AutoFilter`; in the vinyl-bar graph `AutoFilter.depth`
+  is a `Param` (`rampTo`) and `baseFrequency`/`octaves` are plain setters, which is why the wah
+  updates in two different ways.
+- **Live updates never click:** continuous parameters slew (160 ms on the cathedral graph, 250 ms in
+  the vinyl-bar score); the vinyl-bar `updateRecipe` swaps the scheduled `Tone.Sequence` events and
+  ramps tempo/swing/wah/vinyl in place so typing never restarts the record. The cathedral graph
+  re-renders its reverb tail 400 ms after typing settles (only when `decay` moved by ≥ 0.3 s); the
+  vinyl-bar graph fixes its short room tail when the score starts.
 - **No "enable sound" dialog:** passive `pointerdown` + `keydown` listeners (installed with the
   shell, not with visual readiness) call `Tone.start()` inside the first trusted gesture — typing
   in the message box counts. The listeners stay bound until a start succeeds, so a blocked or
@@ -611,8 +787,9 @@ toward `1.3×` via `nightPitchMultiplier` / `tempoMultiplier`; the typing pulse 
   click itself is the gesture that starts a still-idle graph. Audio failure never blocks the art.
 - **Diagnostics:** `window.__MOMENT_DEBUG__` carries `{ seed, paletteHash, generatorVersion,
   tSeconds }` from the canvas, and `window.__MOMENT_AUDIO__` exposes the controller's state plus
-  `getLevel()` (RMS of the last 256 post-limiter samples), which is how the headless checks prove
-  the score is audible and mute silences it.
+  `getLevel()` (RMS of the last 256 post-limiter samples) — and on the vinyl-bar score `getLane()`
+  and `getDrumsOn()` — which is how the headless checks prove the score is audible, that the right
+  lane is playing and that the dwell gate opened.
 
 **Zero third-party requests, including the one p5 makes on its own.** p5 2.x's i18n bootstrap
 fetches `./<navigator.language>.json` and then a translation JSON from its jsDelivr path at bundle
@@ -674,9 +851,10 @@ becomes `Reported`, or `Hidden after review` when 3 reports auto-hide the moment
 drops the card or swaps the detail page to its unavailable state).
 
 **`/m/[id]` computes the summary on the server, from the record.** The page reads the row, returns
-`notFound()` for a malformed id, a missing row or a hidden one, and builds the ten explanation rows
-with `getGenerator(moment.generator_version).buildRecipe(moment.raw_inputs)` *on the server* — so
-the explanation survives even when the live replay cannot start, and never depends on the viewer's
+`notFound()` for a malformed id, a missing row or a hidden one, and builds the explanation rows
+(ten for v1.0.0; eleven plus the sound-lane row for v1.1.0) with
+`getGenerator(moment.generator_version).buildRecipe(moment.raw_inputs)` *on the server* — so the
+explanation survives even when the live replay cannot start, and never depends on the viewer's
 clock, weather or location. The client only renders it.
 
 **The E2E suite runs against the built app and its own storage side effects.** `npm run verify` is

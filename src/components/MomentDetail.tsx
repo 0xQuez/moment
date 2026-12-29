@@ -19,15 +19,17 @@ import { ReportButton } from '@/components/ReportButton';
 import { SiteHeader } from '@/components/SiteHeader';
 import { VendorScripts } from '@/components/VendorScripts';
 import { useMutedPreference } from '@/lib/use-muted';
-import type { ExplanationRow, PublicMoment } from '@/lib/types';
+import type { ExplanationRow, PublicMoment, SoundExplanation } from '@/lib/types';
 
 interface MomentDetailProps {
   moment: PublicMoment;
-  /** The ten stored explanation rows, computed on the server from this moment's generator version. */
+  /** The stored explanation rows, computed on the server from this moment's generator version. */
   explanations: ExplanationRow[] | null;
+  /** v1.1.0 sound row (lane + weights); null on v1.0.0 records. */
+  sound?: SoundExplanation | null;
 }
 
-export function MomentDetail({ moment, explanations }: MomentDetailProps) {
+export function MomentDetail({ moment, explanations, sound = null }: MomentDetailProps) {
   const [muted, toggleMute] = useMutedPreference();
   const [playing, setPlaying] = useState(false);
   const [hiddenNow, setHiddenNow] = useState(false);
@@ -112,6 +114,7 @@ export function MomentDetail({ moment, explanations }: MomentDetailProps) {
 
           <ExplanationEditor
             explanations={explanations}
+            sound={sound}
             mode="summary"
             message={moment.raw_inputs.message}
             summaryHeading="visible"
