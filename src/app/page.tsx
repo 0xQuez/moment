@@ -8,7 +8,9 @@
 //
 // Ready: the reveal runs (canvas 0 -> .45 over 280 ms, then -> 1 while the record scales to .87
 // and fades over 680 ms); at 960 ms the canvas starts advancing from t=0 and the controls below
-// the field fade in over 640 ms. The first trusted gesture (typing counts) unlocks the score.
+// the field fade in over 640 ms. The first trusted gesture (typing counts) unlocks the score —
+// including one made before the client chunks arrive: an inline bootstrap from the HTML records
+// it and unlocks a context, and `attachGestureUnlock()` adopts both (src/lib/first-gesture.js).
 //
 // Editing the message rebuilds the recipe on every committed change: the canvas repaints on the
 // next frame and the score slews over 160 ms. Posting captures the exact frame + `snapshot_t`,
@@ -32,6 +34,7 @@ import { LATEST_GENERATOR_VERSION } from '@/engine/registry.js';
 import { DEFAULT_DWELL_THRESHOLD_SEC } from '@/engine/sound-v2.js';
 import { wrapHours } from '@/lib/clock';
 import { detectDeviceType, type DeviceType } from '@/lib/device';
+import { firstGestureBootstrapScript } from '@/lib/first-gesture';
 import { readMutedPreference, writeMutedPreference } from '@/lib/prefs';
 import { loadVendor } from '@/lib/vendor-client';
 import {
@@ -157,7 +160,9 @@ export default function Page() {
 
   useEffect(() => {
     // The score listens for the first trusted gesture at once and reads the canvas's painted time
-    // for the storm swell, so audio and art share one timeline.
+    // for the storm swell, so audio and art share one timeline. A gesture already made before this
+    // effect ran (the SSR field answered it while the chunks loaded) is taken over here, with the
+    // context the inline bootstrap unlocked inside that gesture.
     const audio = createVinylBarAudio({
       getTimelineSeconds: () => canvasRef.current?.getTimeSeconds() ?? 0,
     });
@@ -621,6 +626,14 @@ export default function Page() {
 
   return (
     <>
+      {/* Inline, so it ships with the HTML instead of a chunk: the first trusted gesture on the
+          already-visible message box counts even if the Next client chunks are still loading.
+          It records the gesture and unlocks an AudioContext inside it (src/lib/first-gesture.js);
+          the score adopts both from `attachGestureUnlock()`. Nothing here plays without a gesture. */}
+      <script
+        data-moment-first-gesture="1"
+        dangerouslySetInnerHTML={{ __html: firstGestureBootstrapScript() }}
+      />
       <VendorScripts />
       <div className="shell" data-reduced={reducedMotion ? '1' : '0'} data-stage={stage}>
         <header className="site-header">

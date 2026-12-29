@@ -36,6 +36,11 @@ import {
 import { DEFAULT_DWELL_THRESHOLD_SEC, dwellGate, isDwellReached, nightScore } from '../src/engine/sound-v2.js';
 import { FIXTURE_A, FIXTURE_B, FIXTURE_C, withOverrides } from './fixtures.mjs';
 import { createVinylBarAudio } from '../src/audio/vinyl-bar.js';
+import {
+  FIRST_GESTURE_KEY,
+  firstGestureBootstrapScript,
+  installFirstGesture,
+} from '../src/lib/first-gesture.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
@@ -619,6 +624,7 @@ test('audio: the vinyl-bar module imports in Node without touching window and ex
     'setMuted',
     'isMuted',
     'getState',
+    'getActivation',
     'getLastError',
     'getLevel',
     'getLane',
@@ -730,11 +736,21 @@ function makeFakeTone(options = {}) {
     return created;
   };
   const transport = { bpm: param(), swing: 0, swingSubdivision: '8n', stop() {}, start() {} };
+  const setContexts = [];
   let startCalls = 0;
   const Tone = {
     start() {
       startCalls += 1;
       return typeof options.start === 'function' ? options.start(startCalls) : Promise.resolve();
+    },
+    // `setContext(new Context({ context: rawAudioContext }))` — how the controller adopts the
+    // AudioContext a pre-hydration gesture unlocked.
+    Context: function Context(contextOptions) {
+      this.context = contextOptions && contextOptions.context ? contextOptions.context : null;
+      this.name = 'Context';
+    },
+    setContext(context) {
+      setContexts.push(context);
     },
     getTransport: () => transport,
     FMSynth: function FMSynth() {},
@@ -804,6 +820,7 @@ function makeFakeTone(options = {}) {
     listeners,
     instances,
     transport,
+    setContexts,
     get startCalls() {
       return startCalls;
     },
@@ -1092,5 +1109,270 @@ test('explanations: dwell text is relative to the reveal and rounded factors are
     assert.match(entry.text, /score \d/);
   }
   assert.match(dry.soundExplanation.effectText, /rounded separately/);
+});
+
+// ---------- 10. the inline pre-hydration first gesture (src/lib/first-gesture.js) ----------
+
+/** A minimal window/document pair for the inline bootstrap: only what it is allowed to touch. */
+function makeBootstrapEnv(options = {}) {
+  const listeners = new Map();
+  const contexts = [];
+  class FakeAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      this.resumes = 0;
+      contexts.push(this);
+    }
+    resume() {
+      this.resumes += 1;
+      this.state = 'running';
+      return Promise.resolve();
+    }
+  }
+  const window = options.noAudioContext ? {} : { AudioContext: FakeAudioContext };
+  if (options.webkitOnly) {
+    window.webkitAudioContext = FakeAudioContext;
+    delete window.AudioContext;
+  }
+  const document = {
+    addEventListener(type, fn, listenerOptions) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push({ fn, listenerOptions });
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) || []).filter((entry) => entry.fn !== fn));
+    },
+  };
+  return { window, document, contexts, listeners };
+}
+
+function fireGesture(env, type, event) {
+  for (const entry of [...(env.listeners.get(type) || [])]) entry.fn(event);
+}
+
+test('first gesture: the inline bootstrap records one trusted gesture and unlocks a context inside it', () => {
+  const env = makeBootstrapEnv();
+  const early = installFirstGesture(env.window, env.document);
+  assert.equal(early, env.window[FIRST_GESTURE_KEY], 'the record lives at the documented global');
+  assert.deepEqual(
+    [...env.listeners.keys()].sort(),
+    ['keydown', 'pointerdown', 'touchend'],
+    'the bootstrap listens for the real gesture events',
+  );
+  for (const [type, entries] of env.listeners) {
+    assert.deepEqual(entries[0].listenerOptions, { capture: true, passive: true }, `${type} is passive capture`);
+  }
+  // No gesture yet: no context, nothing recorded.
+  assert.equal(env.contexts.length, 0, 'a page with no gesture creates no AudioContext');
+  assert.equal(early.at, 0);
+
+  // A script-dispatched event is not activation and must not be recorded.
+  fireGesture(env, 'pointerdown', { type: 'pointerdown', isTrusted: false });
+  assert.equal(early.at, 0, 'an untrusted event is ignored');
+  assert.equal(env.contexts.length, 0);
+
+  // The first trusted gesture: recorded, and the context is created + resumed inside the event.
+  fireGesture(env, 'keydown', { type: 'keydown', isTrusted: true });
+  assert.ok(early.at > 0, 'the gesture has a timestamp');
+  assert.equal(early.kind, 'keydown');
+  assert.equal(env.contexts.length, 1, 'exactly one AudioContext');
+  assert.equal(env.contexts[0].resumes, 1, 'resume() ran inside the gesture');
+  assert.equal(early.context, env.contexts[0]);
+  assert.equal(early.error, '');
+
+  // A later gesture keeps the first record and does not build a second context.
+  fireGesture(env, 'pointerdown', { type: 'pointerdown', isTrusted: true });
+  assert.equal(early.kind, 'keydown', 'the first gesture stays the recorded activation');
+  assert.equal(env.contexts.length, 1);
+
+  // The controller's `take()` releases the bootstrap and returns the record.
+  const recordedAt = early.at;
+  const record = early.take();
+  assert.deepEqual(
+    { kind: record.kind, at: record.at, context: record.context },
+    { kind: 'keydown', at: recordedAt, context: env.contexts[0] },
+  );
+  for (const entries of env.listeners.values()) assert.equal(entries.length, 0, 'take() unbinds every listener');
+  // Single-shot: the record is consumed, so a later page view in the same document cannot adopt
+  // this gesture again and start the score without one of its own.
+  assert.equal(early.take(), null, 'a consumed record is not handed out twice');
+  assert.equal(early.at, 0);
+  assert.equal(early.context, null);
+  // Installing again on the same window is a no-op (one bootstrap per document).
+  assert.equal(installFirstGesture(env.window, env.document), early);
+});
+
+test('first gesture: without a trusted gesture take() releases the bootstrap and returns nothing', () => {
+  const env = makeBootstrapEnv();
+  const early = installFirstGesture(env.window, env.document);
+  assert.equal(early.take(), null);
+  assert.equal(early.taken, true);
+  for (const entries of env.listeners.values()) assert.equal(entries.length, 0);
+  assert.equal(env.contexts.length, 0);
+});
+
+test('first gesture: a browser that refuses an AudioContext still records the intent', () => {
+  const none = makeBootstrapEnv({ noAudioContext: true });
+  const earlyNone = installFirstGesture(none.window, none.document);
+  fireGesture(none, 'keydown', { type: 'keydown', isTrusted: true });
+  assert.ok(earlyNone.at > 0, 'the gesture is still recorded');
+  assert.equal(earlyNone.context, null);
+  assert.match(earlyNone.error, /no AudioContext/);
+  assert.equal(earlyNone.take().context, null);
+
+  const webkit = makeBootstrapEnv({ webkitOnly: true });
+  const earlyWebkit = installFirstGesture(webkit.window, webkit.document);
+  fireGesture(webkit, 'touchend', { type: 'touchend', isTrusted: true });
+  assert.equal(webkit.contexts.length, 1, 'the prefixed constructor is used when it is all there is');
+  assert.equal(earlyWebkit.context, webkit.contexts[0]);
+});
+
+test('first gesture: the inline script is self-contained ES5 with no request of its own', () => {
+  const script = firstGestureBootstrapScript();
+  assert.match(script, /^\(function [\w$]+\(/, 'the script is the function invoked with its two arguments');
+  assert.ok(script.endsWith(')(window, document);'));
+  assert.equal(/=>|\bawait\b|\bimport\b|\brequire\(/.test(script), false, 'no syntax that needs a helper or a module');
+  assert.equal(/https?:|fetch\(|XMLHttpRequest|src=/.test(script), false, 'the inline script fetches nothing');
+  // The body is the same bytes the built page inlines: executing the string installs the record.
+  const env = makeBootstrapEnv();
+  env.contexts.length = 0;
+  new Function('window', 'document', script)(env.window, env.document);
+  assert.equal(env.window[FIRST_GESTURE_KEY].at, 0, 'nothing happens until a gesture');
+  fireGesture(env, 'pointerdown', { type: 'pointerdown', isTrusted: true });
+  assert.ok(env.window[FIRST_GESTURE_KEY].at > 0);
+  assert.equal(env.contexts.length, 1);
+});
+
+test('controller: a gesture recorded before hydration starts the score with no second gesture', async () => {
+  const env = makeBootstrapEnv();
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  const recipe = buildRecipe(FIXTURE_B);
+  try {
+    // The SSR page: the bootstrap ships in the HTML and the visitor's first key lands before any
+    // client code (or Tone) exists.
+    const early = installFirstGesture(env.window, env.document);
+    fireGesture(env, 'keydown', { type: 'keydown', isTrusted: true });
+    assert.equal(env.contexts[0].state, 'running');
+
+    await withFakeBrowser(fake, async () => {
+      fake.window[FIRST_GESTURE_KEY] = early;
+      delete fake.window.Tone; // hydration lands while the Tone bundle is still loading
+      audio.updateRecipe(recipe);
+      audio.attachGestureUnlock();
+      assert.equal(audio.getState(), 'waiting', 'the pre-hydration gesture is the activation');
+      assert.equal(audio.hasPendingIntent(), true);
+      assert.equal(fake.startCalls, 0);
+      assert.equal(early.taken, true, 'the controller released the bootstrap');
+      for (const entries of env.listeners.values()) assert.equal(entries.length, 0);
+
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(fake.startCalls, 1, 'one start, and no second gesture was needed');
+      assert.equal(fake.setContexts.length, 1, 'Tone was pointed at the gesture-unlocked context');
+      assert.equal(fake.setContexts[0].context, env.contexts[0]);
+      const activation = audio.getActivation();
+      assert.equal(activation.early, true);
+      assert.equal(activation.kind, 'keydown');
+      assert.ok(activation.at > 0);
+      assert.equal(activation.contextAdopted, true);
+      assert.equal(activation.contextState, 'running');
+      assert.equal(audio.getLane(), recipe.sound.lane);
+      assert.equal(fake.listeners.keydown.length, 0, 'gesture listeners are released once running');
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: with no pre-hydration gesture nothing starts until a real one, and Tone keeps its own context', async () => {
+  const env = makeBootstrapEnv();
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  try {
+    const early = installFirstGesture(env.window, env.document);
+    await withFakeBrowser(fake, async () => {
+      fake.window[FIRST_GESTURE_KEY] = early;
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.attachGestureUnlock();
+      assert.equal(audio.getState(), 'idle');
+      assert.equal(fake.startCalls, 0);
+      assert.equal(env.contexts.length, 0, 'no gesture, no AudioContext');
+      assert.equal(audio.getActivation().early, false);
+      assert.equal(early.taken, true, 'the bootstrap is released even with no gesture yet');
+      for (const entries of env.listeners.values()) assert.equal(entries.length, 0);
+      // The page's own listeners own the next gesture.
+      fake.listeners.keydown[0]();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(fake.setContexts.length, 0, 'there was no pre-hydration context to adopt');
+      assert.equal(audio.getActivation().contextAdopted, false);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: a pre-hydration gesture with no context to adopt still starts the score once Tone arrives', async () => {
+  const env = makeBootstrapEnv({ noAudioContext: true });
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  try {
+    const early = installFirstGesture(env.window, env.document);
+    fireGesture(env, 'pointerdown', { type: 'pointerdown', isTrusted: true });
+    await withFakeBrowser(fake, async () => {
+      fake.window[FIRST_GESTURE_KEY] = early;
+      delete fake.window.Tone;
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.attachGestureUnlock();
+      assert.equal(audio.getState(), 'waiting');
+      assert.equal(audio.hasPendingIntent(), true);
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      await settle();
+      assert.equal(audio.getState(), 'running', 'the remembered intent alone is enough when the browser allows it');
+      assert.equal(fake.startCalls, 1);
+      assert.equal(fake.setContexts.length, 0, 'nothing to adopt: Tone builds in its own context');
+      assert.equal(audio.getActivation().early, true);
+      assert.equal(audio.getActivation().contextAdopted, false);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: a later page view in the same document cannot re-adopt the first view’s gesture', async () => {
+  const env = makeBootstrapEnv();
+  const fake = makeFakeTone();
+  const first = createVinylBarAudio();
+  const second = createVinylBarAudio();
+  try {
+    const early = installFirstGesture(env.window, env.document);
+    fireGesture(env, 'keydown', { type: 'keydown', isTrusted: true });
+    await withFakeBrowser(fake, async () => {
+      fake.window[FIRST_GESTURE_KEY] = early;
+      first.updateRecipe(buildRecipe(FIXTURE_B));
+      first.attachGestureUnlock();
+      await settle();
+      assert.equal(first.getState(), 'running');
+      first.dispose();
+      // Client-side navigation back to `/`: a new controller in the same document.
+      second.updateRecipe(buildRecipe(FIXTURE_B));
+      second.attachGestureUnlock();
+      assert.equal(second.getState(), 'idle', 'the first view’s gesture is spent: this view needs its own');
+      assert.equal(second.getActivation().early, false);
+      assert.equal(fake.startCalls, 1, 'no second start without a second gesture');
+      // One real gesture now starts it through the controller's own listeners.
+      fake.listeners.keydown[0]();
+      await settle();
+      assert.equal(second.getState(), 'running');
+      assert.equal(fake.startCalls, 2);
+    });
+  } finally {
+    first.dispose();
+    second.dispose();
+  }
 });
 

@@ -44,12 +44,13 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/snapshot-gate.ts` | The replay compatibility gate: `SNAPSHOT_DIFF_THRESHOLD` (0.02), `meanAbsDiffNormalized()`, `compareWithStoredSnapshot()` (rendered frame vs the saved snapshot). |
 | `src/lib/use-muted.ts` | `useMutedPreference()` hook shared by `/board` and `/m/[id]` (same `moment_muted` key `/` uses). |
 | `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle); no storage priming, no remote request. |
+| `src/lib/first-gesture.js` | The inline pre-hydration bootstrap for `/`: `installFirstGesture()` (also serialized into the SSR HTML by `firstGestureBootstrapScript()`) records the first trusted gesture and creates + resumes an AudioContext inside it, so a key typed on the visible textarea before the client chunks land still starts the score. |
 | `src/lib/moderation-text.ts` | `redactIpAddresses()` + `sanitizeReportReason()`: free-text moderation/telemetry fields never keep an IP literal. |
 | `src/lib/generation-inputs.ts` | Version-controlled fields of a new record (`device_type`, the server-config `dwell_threshold_sec`, `dwell_sec`). |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
 | `src/lib/types.ts` | Client-side types (type-only module, never emits runtime code). |
 | `src/audio/cathedral.js` | The v1.0.0 score: detuned drone, pad layers, choir formants, `Tone.Reverb`, pulse + swell LFOs, three rare accents; gesture unlock, mute, live `updateRecipe`, `dispose`. **Superseded 2026-12-29 — kept so the three v1.0.0 moments replay unchanged.** |
-| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb` (decay from the recipe), rare accents (with the storm swell on the canvas's own `t`); gesture unlock with remembered intent (`notifyToneReady`), `holdSilent` for the replay gate, mute, live `updateRecipe`, `setDrumsOn` / `freezeDrums`, `dispose`. |
+| `src/audio/vinyl-bar.js` | The v1.1.0 score (sound v2): FM electric-piano chords (maj7/m9/add9) through a `Tone.AutoFilter` wah, saw bass, kick/snare/hat behind the dwell drum gate, pink-noise hiss + crackle pops, wow/flutter `Vibrato` stages, short `Tone.Reverb` (decay from the recipe), rare accents (with the storm swell on the canvas's own `t`); gesture unlock with remembered intent (`notifyToneReady`), adoption of a pre-hydration gesture and the context it unlocked (`getActivation`), `holdSilent` for the replay gate, mute, live `updateRecipe`, `setDrumsOn` / `freezeDrums`, `dispose`. |
 | `src/components/` | `VendorScripts`, `VinylLoader` (+ `VinylRecord`), `MomentCanvas`, `AudioToggle`, `ClockSlider`, `ExplanationEditor`, `OwnershipStamp`, `RareBadges`, `YourMomentsStrip`, `ReplayPlayer` (+ its error boundary), `ReportButton`, `SiteHeader`, `MomentDetail`, `MomentLoadError`. |
 | `src/app/page.tsx` | The `/` experience: frame-0 layout, reveal, editor, clock test, posting/freeze/stamp, revisit strip. |
 | `src/app/board/page.tsx` | `/board`: 24-per-page gallery from `/api/moments`, `Load more`, one live player at a time, Report. |
@@ -906,12 +907,50 @@ plays the vinyl-bar record.
   160 ms, persists as `moment_muted` in localStorage, and keeps the graph running so unmute is
   instant; the unmute click itself is the gesture that starts a still-idle graph. Audio failure
   never blocks the art.
+- **A gesture made *before* hydration counts too.** `/` is server-rendered, so the message box is
+  visible and typable before any Next client chunk has arrived, and a click or key in that window
+  used to be lost: the controller did not exist yet, so nothing recorded it and the score stayed
+  silent until a second gesture. `src/lib/first-gesture.js` closes that gap from the HTML itself:
+  `page.tsx` inlines `firstGestureBootstrapScript()` as a `<script data-moment-first-gesture="1">`,
+  which is `installFirstGesture.toString()` — the same self-contained ES5 function (no imports, no
+  closure, nothing outside `(window, document)`) the unit tests drive, so the built and tested
+  bytes are one function. On the first trusted event (`pointerdown`, `keydown` or `touchend`,
+  `event.isTrusted === true` only) it records the gesture at `window.__MOMENT_FIRST_GESTURE__ =
+  { kind, at, context, contextState, error, take }` **and** creates one `AudioContext` and calls
+  `resume()` inside that event — the only moment a browser is guaranteed to allow it. It stays
+  bound until the score takes over (`take()`), so an event that was not enough on a given browser
+  (an iOS tap that only grants activation at `touchend`) is completed by the next real gesture on
+  the same context. `take()` is single-shot: it consumes the record, so a later page view in the
+  same document (client-side navigation back to `/`) cannot adopt the old gesture and starts only
+  on one of its own. When the controller mounts, `attachGestureUnlock()` adopts both halves: the
+  record becomes the remembered activation (`state = 'waiting'`, `hasPendingIntent()` true, so the
+  Tone-delay path above applies unchanged) and the context is handed to Tone with
+  `Tone.setContext(new Tone.Context({ context }))` before `Tone.start()`, so the deferred start
+  runs in a context that is already running. Nothing plays without a gesture: no gesture means no
+  context, no intent, no sound — and the textarea is still the same uncontrolled element, so text
+  typed before hydration is kept.
+- **Browser-policy limits, stated plainly.** The bootstrap spends the gesture where it happens and
+  never invents a second one. Where a browser refuses to create a context inside the event (the
+  record still exists and `error` names the refusal), or rejects / never settles the deferred
+  `Tone.start()`, the controller falls back to its watchdog and the next trusted gesture starts the
+  score: a prompt never appears and nothing autoplays. Engines with per-handler activation (older
+  iOS Safari, some Android WebViews) depend on the second event of the same tap resuming the
+  context the bootstrap already created, and a browser that prefers `webkitAudioContext` is
+  covered. The limits cannot be proven in this harness: the Playwright browsers start an
+  `AudioContext` with no recognised gesture at all (measured: Chromium reads `running` at
+  construction, WebKit's `resume()` resolves), so the E2E suite proves the app's own contract —
+  the gesture was recorded before hydration, was adopted, and one gesture with no second one is
+  what starts the score — not the autoplay policy itself. On a real browser that policy is the
+  reason the context is created and resumed inside the gesture rather than deferred.
 - **Diagnostics:** `window.__MOMENT_DEBUG__` carries `{ seed, paletteHash, generatorVersion,
   tSeconds }` from the canvas, and `window.__MOMENT_AUDIO__` exposes the controller's state plus
   `getLevel()` (RMS of the last 256 post-limiter samples) — and on the vinyl-bar score `getLane()`,
-  `getDrumsOn()`, `hasPendingIntent()` and `getRumbleLevel()` — which is how the headless checks
-  prove the score is audible, that the right lane is playing, that the dwell gate opened and that
-  the storm swell follows the visual clock.
+  `getDrumsOn()`, `hasPendingIntent()`, `getRumbleLevel()` and `getActivation()` (`{ early, kind,
+  at, contextAdopted, contextState }`, which says whether a pre-hydration gesture started the score
+  and whether Tone is playing in the context that gesture unlocked). `window.__MOMENT_FIRST_GESTURE__`
+  is the bootstrap's own record. Those are how the headless checks prove the score is audible, that
+  the right lane is playing, that the dwell gate opened and that the storm swell follows the visual
+  clock.
 
 **Zero third-party requests, including the one p5 used to make on its own.** p5 2.x ships an i18n
 loader that, at bundle evaluation, tries to fetch `./<navigator.language>.json` and then a
@@ -1002,9 +1041,11 @@ and runs five specs in each of two projects (desktop 1280x800, mobile 390x844), 
 assertion is made twice: `smoke.spec.ts` (10 tests: first paint, worlds, editing, posting, snapshot
 diff, fallback, revisit, replay, report, board playback), `audio-v2.spec.ts` (the QA-01
 first-gesture keyboard and touch cases with a held Tone bundle, the QA-02 post-freeze case staying
-past 20 s, the late-201 race, the failed-save draft clock on desktop, stored replay and the
-replay-tap activation/cancel flow), `legacy-v1.spec.ts` (the v1.0.0 compatibility gate on the
-pinned fixtures), `vendor.spec.ts` (storage blocked two ways, zero external/CDN requests) and
+past 20 s, the late-201 race, the failed-save draft clock on desktop, stored replay, the
+replay-tap activation/cancel flow, and the held-client-chunk case where one trusted key/tap on the
+server-rendered message box starts the score with no second gesture), `legacy-v1.spec.ts` (the
+v1.0.0 compatibility gate on the pinned fixtures), `vendor.spec.ts` (storage blocked two ways,
+zero external/CDN requests) and
 `moderation.spec.ts` (report/hide, quotas, concurrency, limiter outage, redaction, create rules).
 It records every request and fails on any host other than our origin and the snapshot bucket (the
 CDN list is named explicitly), fails on console/page errors, and fails on a 4xx/5xx it did not

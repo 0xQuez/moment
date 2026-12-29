@@ -17,6 +17,10 @@
 //      stops cleanly.
 //   7. Replay activation: the tap is recorded while Tone still loads; stopping before Tone
 //      arrives releases the score (nothing starts later); the next tap plays it.
+//   8. Pre-hydration gesture: the Next client chunks are held, so the server-rendered message
+//      box is the whole page. One trusted key/tap there unlocks an AudioContext inside that event
+//      (the inline bootstrap) and the score adopts both once hydration and Tone land — audible
+//      with no second gesture. The Tone-delay cases (1, 2, 7) still cover a slow Tone bundle.
 //
 // The world response is fixture-controlled (`page.route`) so the lane is deterministic: a single
 // filled value records no typing intervals, and the fixture values give a non-native-drum lane
@@ -142,6 +146,68 @@ async function holdTone(page: Page): Promise<{ arrived: Promise<void>; release: 
     await route.continue();
   });
   return { arrived: page.waitForRequest('**/vendor/Tone.js', { timeout: 15000 }).then(() => undefined), release };
+}
+
+/**
+ * Hold every Next client chunk until the returned release function is called (models a slow
+ * bundle download: the server HTML, its CSS and its inline scripts are all the page has).
+ */
+async function holdClientChunks(page: Page): Promise<{ arrived: Promise<void>; release: () => void }> {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let sawRequest!: () => void;
+  const arrived = new Promise<void>((resolve) => {
+    sawRequest = resolve;
+  });
+  await page.route(
+    (url) => url.pathname.startsWith('/_next/static/') && url.pathname.endsWith('.js'),
+    async (route) => {
+      sawRequest();
+      await gate;
+      await route.continue();
+    },
+  );
+  return { arrived, release };
+}
+
+interface EarlyGestureProbe {
+  kind: string;
+  at: number;
+  error: string;
+  contextState: string | null;
+}
+
+/** The inline bootstrap's record, read live (the context's own state, not a cached copy). */
+async function readEarlyGesture(page: Page): Promise<EarlyGestureProbe | null> {
+  return page.evaluate(() => {
+    const early = (
+      window as unknown as {
+        __MOMENT_FIRST_GESTURE__?: {
+          kind: string;
+          at: number;
+          error: string;
+          contextState: string;
+          context: { state: string } | null;
+        };
+      }
+    ).__MOMENT_FIRST_GESTURE__;
+    if (!early) return null;
+    return {
+      kind: early.kind,
+      at: early.at,
+      error: early.error,
+      contextState: early.context ? early.context.state : early.contextState || null,
+    };
+  });
+}
+
+/** Every trusted gesture the page received, logged by an init script before any page script. */
+async function readGestures(page: Page): Promise<{ type: string; trusted: boolean }[]> {
+  return page.evaluate(
+    () => (window as unknown as { __E2E_GESTURES__?: { type: string; trusted: boolean }[] }).__E2E_GESTURES__ ?? [],
+  );
 }
 
 test.describe.serial('Sound v2 audio regressions', () => {
@@ -505,6 +571,116 @@ test.describe.serial('Sound v2 audio regressions', () => {
       expect(score?.drumsOn).toBe(false);
       await toggle.click();
       await expect(page.locator('.replay-canvas')).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // 8. Pre-hydration gesture — the first real gesture on the SSR field, before any client chunk
+  // ---------------------------------------------------------------------------------------------
+  test('8. a first trusted gesture on the server-rendered message box starts the score with no second gesture', async ({
+    browser,
+  }, testInfo) => {
+    const touch = testInfo.project.name === 'mobile';
+    const context: BrowserContext = await newContext(browser, testInfo, touch);
+    const page = await context.newPage();
+    const probe: PageProbe = trackPage(page);
+    try {
+      // The real page: the server-rendered textarea is on screen while the client bundle is held.
+      await page.route('**/api/world**', (route) => route.fulfill({ json: fixtureWorld() }));
+      await page.addInitScript(() => {
+        const log: { type: string; trusted: boolean }[] = [];
+        (window as unknown as { __E2E_GESTURES__?: typeof log }).__E2E_GESTURES__ = log;
+        for (const type of ['keydown', 'pointerdown', 'touchend']) {
+          window.addEventListener(type, (event) => log.push({ type, trusted: event.isTrusted }), true);
+        }
+      });
+      const chunks = await holdClientChunks(page);
+      const tone = await holdTone(page);
+      await page.goto('/', { waitUntil: 'commit' });
+
+      const box = page.locator('#moment-message');
+      await expect(box).toBeVisible();
+      await chunks.arrived;
+      const pre = await page.evaluate(() => {
+        const win = window as unknown as { __MOMENT_AUDIO__?: unknown; Tone?: unknown };
+        return { controller: typeof win.__MOMENT_AUDIO__, tone: typeof win.Tone };
+      });
+      expect(pre, 'the gesture lands before hydration and before Tone').toEqual({
+        controller: 'undefined',
+        tone: 'undefined',
+      });
+
+      // Exactly one trusted gesture on the visible field. Typing counts; focus alone does not.
+      if (touch) {
+        const bounds = await box.boundingBox();
+        expect(bounds, 'the message box has a box to tap').not.toBeNull();
+        await page.touchscreen.tap(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+      } else {
+        await box.focus();
+        await page.keyboard.press('h');
+      }
+
+      // The inline bootstrap shipped with the HTML (not a chunk), so it already recorded the
+      // gesture and unlocked an AudioContext inside the event.
+      const early = await readEarlyGesture(page);
+      expect(early, 'the HTML bootstrap recorded the gesture').not.toBeNull();
+      expect(early!.at, 'the gesture has a timestamp').toBeGreaterThan(0);
+      expect(early!.error, 'unlocking the context inside the gesture raised nothing').toBe('');
+      await expect
+        .poll(async () => (await readEarlyGesture(page))?.contextState, { timeout: 5000 })
+        .toBe('running');
+      const atGesture = await readGestures(page);
+      expect(atGesture.length, 'a real gesture reached the page').toBeGreaterThan(0);
+      expect(atGesture.every((entry) => entry.trusted), 'only trusted events were logged').toBe(true);
+      if (!touch) await expect(box).toHaveValue('h');
+
+      // Hydration lands, and Tone is held after it: the one gesture must survive both waits.
+      chunks.release();
+      await tone.arrived;
+      expect(
+        await page.evaluate(() => typeof (window as unknown as { Tone?: unknown }).Tone),
+        'Tone is still loading after hydration',
+      ).toBe('undefined');
+      await page.waitForTimeout(1500);
+      tone.release();
+      await page.waitForFunction(() => typeof (window as unknown as { Tone?: unknown }).Tone !== 'undefined', null, {
+        timeout: 15000,
+      });
+      await waitForReveal(page);
+
+      await expect.poll(() => readState(page), { timeout: 15000 }).toBe('running');
+      await expect.poll(() => readLevel(page), { timeout: 15000 }).toBeGreaterThan(0.0005);
+      const ready = await readAudio(page);
+      expect(ready?.pending, 'the remembered intent is spent once the score starts').toBe(false);
+      expect(ready?.lane).toBeTruthy();
+      const activation = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __MOMENT_AUDIO__?: {
+              getActivation?: () => {
+                early: boolean;
+                kind: string | null;
+                contextAdopted: boolean;
+                contextState: string | null;
+              };
+            };
+          }
+        ).__MOMENT_AUDIO__?.getActivation?.(),
+      );
+      expect(activation?.early, 'the pre-hydration gesture is what started the score').toBe(true);
+      expect(activation?.contextAdopted, 'Tone plays in the context that gesture unlocked').toBe(true);
+      expect(activation?.contextState).toBe('running');
+
+      // No second gesture, no prompt, and the early text is still in the box.
+      expect(await readGestures(page), 'no gesture was given after the first one').toEqual(atGesture);
+      if (!touch) await expect(box).toHaveValue('h');
+      expect(probe.dialogs, 'no autoplay or permission prompt may appear').toEqual([]);
+      expect(probe.pageErrors).toEqual([]);
+      console.log(
+        `[audio-v2] pre-hydration ${touch ? 'touch' : 'keyboard'} (${early!.kind}): ${ready?.state}, RMS ${ready?.level.toFixed(3)}`,
+      );
     } finally {
       await context.close();
     }

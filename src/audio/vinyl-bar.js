@@ -41,6 +41,12 @@ const RUMBLE_TICK_MS = 50;
 const RUMBLE_DEFAULT = { startSec: 0.2, endSec: 2.0, periodSec: 8 };
 /** How long a deferred (outside-gesture) Tone.start() may stay pending before we fall back. */
 const DEFERRED_START_TIMEOUT_MS = 3000;
+/**
+ * The inline pre-hydration bootstrap's global (src/lib/first-gesture.js). It records the first
+ * trusted gesture and, inside that gesture, creates + resumes the AudioContext the deferred score
+ * starts in.
+ */
+const EARLY_GESTURE_KEY = '__MOMENT_FIRST_GESTURE__';
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value;
@@ -360,6 +366,12 @@ function disposeGraph(graph) {
  * activation for that), and only a browser that actually rejects or stalls that deferred unlock
  * falls back to the next trusted gesture. No gesture is ever manufactured and no prompt is shown.
  *
+ * The same holds for a gesture made before the controller existed at all — the server-rendered
+ * page answers the first gesture while the client chunks are still in flight. The inline bootstrap
+ * in `src/lib/first-gesture.js` records it and, inside that gesture, creates and resumes the
+ * AudioContext the score starts in; `attachGestureUnlock()` takes both over (adopting the context
+ * through `Tone.setContext`) so the deferred start needs no second gesture.
+ *
  * `getTimelineSeconds` (optional) is the shared visual clock: the thunderstorm swell reads the
  * same `t` the canvas paints, so a replay that starts from a nonzero `snapshot_t` swells in phase.
  */
@@ -387,6 +399,12 @@ export function createVinylBarAudio(options = {}) {
   let outputHeld = false;
   /** Posted confirmation: the stored record's gate owns the drums; the live timer is over. */
   let drumsLocked = false;
+  /** `{ kind, at }` of a trusted gesture that happened before this controller existed. */
+  let earlyGesture = null;
+  /** The AudioContext the inline bootstrap created + resumed inside that gesture, if it could. */
+  let earlyContext = null;
+  let earlyContextUsed = false;
+  let earlyContextAdopted = false;
   const rumble = { enabled: false, spec: null, level: 0 };
 
   function getTone() {
@@ -416,6 +434,58 @@ export function createVinylBarAudio(options = {}) {
     listenersBound = false;
     document.removeEventListener('pointerdown', onGesture, { capture: true });
     document.removeEventListener('keydown', onGesture, { capture: true });
+  }
+
+  /**
+   * A trusted gesture that happened before this controller existed — the SSR page was visible
+   * and the client chunks had not arrived yet — is the same activation as one heard by
+   * `bindGesture()`. The inline bootstrap (src/lib/first-gesture.js) recorded it, and where the
+   * browser allowed it, created and resumed an AudioContext inside the gesture. `take()` releases
+   * the bootstrap's listeners; the recorded context is handed to Tone when the score starts, so
+   * the deferred start needs no second gesture. No gesture is manufactured here: the record only
+   * exists when a real user event was delivered.
+   */
+  function adoptEarlyGesture() {
+    if (earlyGesture || typeof window === 'undefined') return;
+    const early = window[EARLY_GESTURE_KEY];
+    if (!early || typeof early.take !== 'function') return;
+    let record = null;
+    try {
+      record = early.take();
+    } catch {
+      record = null;
+    }
+    // `take()` always releases the bootstrap; with no gesture yet, `bindGesture()` owns the next.
+    if (!record) return;
+    earlyGesture = { kind: String(record.kind || ''), at: Number(record.at) || 0 };
+    earlyContext = record.context && typeof record.context.resume === 'function' ? record.context : null;
+    if (!canStart()) return;
+    // Same remembered-intent path as a gesture made while the Tone bundle loads: the score starts
+    // as soon as Tone is here, on the outside-gesture path with its watchdog.
+    pendingIntent = true;
+    state = 'waiting';
+    notifyToneReady();
+  }
+
+  /**
+   * Give Tone the context the pre-hydration gesture unlocked. That context was created and
+   * resumed inside the trusted event, so it is already running and needs no further activation;
+   * Tone builds its graph in it. One attempt only — on failure Tone keeps its own context and the
+   * usual deferred/next-gesture fallback applies.
+   */
+  function adoptEarlyContext(T) {
+    if (!earlyContext || earlyContextUsed) return false;
+    earlyContextUsed = true;
+    try {
+      if (typeof T.setContext !== 'function' || typeof T.Context !== 'function') return false;
+      if (earlyContext.state === 'closed') return false;
+      T.setContext(new T.Context({ context: earlyContext }));
+      earlyContextAdopted = true;
+      return true;
+    } catch (error) {
+      lastError = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      return false;
+    }
   }
 
   function currentSound() {
@@ -449,6 +519,9 @@ export function createVinylBarAudio(options = {}) {
     startPromise = (async () => {
       let built = null;
       try {
+        // A context unlocked by a pre-hydration gesture is adopted before Tone touches audio, so
+        // the resume below runs in the context that is already running.
+        adoptEarlyContext(T);
         await T.start(); // first await: resume() runs inside the gesture event when there is one
         if (token !== attemptToken || state === 'disposed') {
           settleWatchdog();
@@ -702,6 +775,30 @@ export function createVinylBarAudio(options = {}) {
     /** Bind passive one-time gesture listeners (pointerdown + keydown) that unlock the audio. */
     attachGestureUnlock() {
       bindGesture();
+      adoptEarlyGesture();
+    },
+
+    /**
+     * How the score was activated, for diagnostics and tests: `early` is true when the activation
+     * was a trusted gesture made before the page hydrated, `contextAdopted` when that gesture's
+     * AudioContext is the one Tone is playing in.
+     */
+    getActivation() {
+      let contextState = null;
+      if (earlyContext) {
+        try {
+          contextState = earlyContext.state;
+        } catch {
+          contextState = null;
+        }
+      }
+      return {
+        early: earlyGesture !== null,
+        kind: earlyGesture ? earlyGesture.kind : null,
+        at: earlyGesture ? earlyGesture.at : 0,
+        contextAdopted: earlyContextAdopted,
+        contextState,
+      };
     },
 
     /** Start from inside a trusted event (e.g. the unmute click). Honours the mute state. */
