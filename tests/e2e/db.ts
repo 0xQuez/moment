@@ -217,6 +217,24 @@ export function runIpHash(clientIp: string): string {
   return hash;
 }
 
+/** The ip_hash bucket(s) local requests from this run hash to (socket address forms). */
+export function runBucketHashes(): string[] {
+  const run = ensureRunContext();
+  return ['::1', '127.0.0.1', '::ffff:127.0.0.1'].map((ip) => ipHashFor(ip, run.ipHashSalt));
+}
+
+/**
+ * Empties the run's own rate buckets (and only those: the derived local bucket plus any bucket a
+ * spec deliberately used via `runIpHash`) when a spec needs fresh budget. Never touches the
+ * sentinel bucket or any other hash.
+ */
+export async function resetRunPostBudget(client: SupabaseClient): Promise<number> {
+  assertDisposableBackend();
+  const run = ensureRunContext();
+  const hashes = [...new Set([...runBucketHashes(), ...readLedger(run).rateHashes])];
+  return remove(client, 'rate_events', (q) => q.in('ip_hash', hashes));
+}
+
 /** sha256(ip + salt) — same formula as `hashIp` in src/lib/abuse.ts. */
 export function ipHashFor(clientIp: string, salt: string): string {
   return createHash('sha256').update(`${clientIp}${salt}`).digest('hex');
