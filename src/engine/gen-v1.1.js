@@ -10,11 +10,14 @@
 //     the picture is the same for the same inputs;
 //   - the palette hash is the v1.0.0 palette hash, because the palette is literally the same
 //     object (the replay gate compares it against the stored value);
-//   - the seed is new: `v1.1.0` over [the v1.0.0 seed, device type], so device type joins the
-//     moment's identity without disturbing v1.0.0's hash;
+//   - the visual seed is the v1.0.0 seed: grain and spray sample from it, so device type never
+//     changes a pixel. Device type enters a separate `soundSeed` only (PLAN Q12: device returns
+//     as a sound-lane input, not a visual one);
 //   - the sound is the vinyl-bar lane score (sound-v2.js) and the v1.0.0 `audio` block is gone.
 //
-// Frozen on release: a later fix ships as gen-v1.1.1.js registered in registry.js, never an edit.
+// v1.1.0 was never released (no v1.1.0 records exist), so the audio corrections it carries landed
+// before the first post. From the first v1.1.0 record on it is frozen like v1.0.0: any later
+// recipe change ships as gen-v1.1.1.js registered in registry.js, never an edit here.
 
 import {
   buildRecipe as buildRecipeV1,
@@ -35,13 +38,21 @@ export { computeMoodSignature, computeRareTraits, computeRhythmMetrics, renderFr
 const DEVICE_LABELS = Object.freeze({ mobile: 'Mobile', tablet: 'Tablet', desktop: 'Desktop' });
 
 /**
- * The v1.1.0 seed: SHA-256 over [version, v1.0.0 seed, device type]. Keeping the v1.0.0 seed as
- * one element means the ten original inputs are hashed exactly as before and only the version
- * string and the device type are new.
+ * The visual seed of a v1.1.0 record: the v1.0.0 seed, unchanged. Grain and spray read
+ * `recipe.seed`, so keeping it device-independent keeps the picture identical to v1.0.0 for the
+ * same ten inputs (design-spec §7: no pixel detail may enter the seed).
  */
 export function deriveSeed(rawInputs) {
+  return deriveSeedV1(rawInputs);
+}
+
+/**
+ * The v1.1.0 sound seed: SHA-256 over [version, v1.0.0 seed, device type]. Device type joins the
+ * score identity only (PLAN Q12 as amended); it never enters the picture.
+ */
+export function deriveSoundSeed(rawInputs) {
   const deviceType = normalizeDeviceType(rawInputs && rawInputs.device_type);
-  return hashString(JSON.stringify([GENERATOR_VERSION, deriveSeedV1(rawInputs), deviceType]));
+  return hashString(JSON.stringify([GENERATOR_VERSION, deriveSeedV1(rawInputs), deviceType, 'sound']));
 }
 
 /**
@@ -51,7 +62,8 @@ export function deriveSeed(rawInputs) {
  * gains its sound-lane weight.
  */
 const EFFECT_TEXT_OVERRIDES = Object.freeze({
-  time_of_day: 'Sets the sky colors and brightness. It also adds weight 1.4 to the sound lane pick.',
+  time_of_day:
+    'Sets the sky colors and brightness. Night lowers the pitch toward two thirds and slows the tempo, and it adds weight 1.4 to the sound lane pick.',
   message: 'Length and writing style set the size of the glow, and add weight 1.2 to the sound lane pick.',
   rhythm: 'Typing, pauses and corrections shape how the image pulses, and add weight 1.0 to the sound lane pick.',
 });
@@ -70,27 +82,32 @@ function buildExplanations(baseRows, deviceType) {
     label: 'Device',
     editable: false,
     valueLabel: DEVICE_LABELS[deviceType] || DEVICE_LABELS.desktop,
-    effectText: `Mobile, tablet or desktop is stored with the moment and adds weight ${LANE_WEIGHTS.device_type} to the sound lane pick.`,
+    effectText: `Mobile, tablet or desktop is stored with the moment and adds weight ${LANE_WEIGHTS.device_type} to the sound lane pick. It does not change the picture.`,
   });
   return rows;
 }
 
 /**
- * The full v1.1.0 recipe: the v1.0.0 picture, a v1.1.0 seed, the vinyl-bar `sound`, the
- * plain-language `soundExplanation`, eleven `explanations` rows (the ten v1 rows plus Device)
- * and no v1.0.0 `audio` block.
+ * The full v1.1.0 recipe: the v1.0.0 picture and visual seed, a separate device-dependent
+ * `soundSeed`, the vinyl-bar `sound`, the plain-language `soundExplanation`, eleven
+ * `explanations` rows (the ten v1 rows plus Device) and no v1.0.0 `audio` block.
  */
 export function buildRecipe(rawInputs) {
   const base = buildRecipeV1(rawInputs);
   const deviceType = normalizeDeviceType(rawInputs && rawInputs.device_type);
-  const seed = deriveSeed(rawInputs);
-  const { sound, soundExplanation } = buildSound(rawInputs, seed, base.stormFlash.phaseOffsetSec);
+  const soundSeed = deriveSoundSeed(rawInputs);
+  const { sound, soundExplanation } = buildSound(
+    rawInputs,
+    soundSeed,
+    base.stormFlash.phaseOffsetSec,
+    base.sky.brightness,
+  );
   const { audio: _cathedralAudio, ...visual } = base;
 
   return {
     ...visual,
     generatorVersion: GENERATOR_VERSION,
-    seed,
+    soundSeed,
     deviceType,
     sound,
     soundExplanation,

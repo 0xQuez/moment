@@ -9,12 +9,12 @@
 // in the browser — nothing is re-fetched (no weather, no geo headers, no clock).
 
 import Link from 'next/link';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { ExplanationEditor } from '@/components/ExplanationEditor';
 import { OwnershipStamp } from '@/components/OwnershipStamp';
 import { RareBadges } from '@/components/RareBadges';
-import { ReplayPlayer } from '@/components/ReplayPlayer';
+import { ReplayPlayer, type ReplayPlayerHandle } from '@/components/ReplayPlayer';
 import { ReportButton } from '@/components/ReportButton';
 import { SiteHeader } from '@/components/SiteHeader';
 import { VendorScripts } from '@/components/VendorScripts';
@@ -34,6 +34,7 @@ export function MomentDetail({ moment, explanations, sound = null }: MomentDetai
   const [playing, setPlaying] = useState(false);
   const [hiddenNow, setHiddenNow] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const replayRef = useRef<ReplayPlayerHandle | null>(null);
 
   const copyShareLink = useCallback(async () => {
     const url = typeof window === 'undefined' ? '' : window.location.href;
@@ -79,6 +80,7 @@ export function MomentDetail({ moment, explanations, sound = null }: MomentDetai
           </div>
 
           <ReplayPlayer
+            ref={replayRef}
             moment={moment}
             variant="detail"
             playing={playing}
@@ -96,7 +98,12 @@ export function MomentDetail({ moment, explanations, sound = null }: MomentDetai
                 className="text-button"
                 aria-pressed={playing}
                 data-live-replay="1"
-                onClick={() => setPlaying((current) => !current)}
+                onClick={() => {
+                  // The tap is the autoplay gesture: prime the score before `playing` flips so the
+                  // audio context resumes inside this trusted event path, not after the gate waits.
+                  if (!playing) replayRef.current?.primeFromTap();
+                  setPlaying((current) => !current);
+                }}
               >
                 {playing ? 'Stop live replay' : 'Play live replay'}
               </button>

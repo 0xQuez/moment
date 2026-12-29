@@ -48,6 +48,27 @@ function finiteOr(value, fallback) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function smooth(u) {
+  const x = clamp(u, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * The day/night lever from design-spec §2: the same brightness that paints the sky also sets the
+ * base score's pitch and pace. `pitchMultiplier` scales every pitched frequency; `tempoMultiplier`
+ * is a duration factor (a beat lasts longer at night, so BPM divides by it). At hour 13
+ * (brightness 1.0) both are 1; at deep night they sit near 2/3 and 1.3×.
+ */
+export function nightScore(brightness) {
+  const b = finiteOr(brightness, 1);
+  const night = 1 - smooth((b - 0.28) / 0.46);
+  return {
+    night: roundLaneNumber(night, 0),
+    pitchMultiplier: roundLaneNumber(lerp(1, 2 / 3, night), 1),
+    tempoMultiplier: roundLaneNumber(lerp(1, 1.3, night), 1),
+  };
+}
+
 /**
  * The dwell gate, in one place. `dwell_sec` is time on the page before posting (stored in
  * `raw_inputs`); `dwell_threshold_sec` is the default 20 s, also stored. Drums are native to
@@ -103,20 +124,24 @@ function buildBassLine(template, keyMidi, bassStyle) {
 }
 
 /**
- * Build the whole sound recipe for a stored record. `seed` is the v1.1.0 seed and
- * `stormPhaseOffsetSec` the visual storm phase, so the thunderstorm rumble swells with the flash.
+ * Build the whole sound recipe for a stored record. `seed` is the sound seed (the v1.1.0 visual
+ * seed plus the device type), `stormPhaseOffsetSec` the visual storm phase, so the thunderstorm
+ * rumble swells with the flash, and `brightness` the visual sky brightness that sets the night
+ * pitch and tempo multipliers.
  */
-export function buildSound(rawInputs, seed, stormPhaseOffsetSec) {
+export function buildSound(rawInputs, seed, stormPhaseOffsetSec, brightness) {
   const version = LANE_SELECTION_VERSION;
   const input = rawInputs && typeof rawInputs === 'object' ? rawInputs : {};
   const selection = selectSoundLane(rawInputs, version);
   const lane = LANES[selection.laneIndex];
+  const night = nightScore(brightness);
 
   const stream = (name) => createPrng(hashString(JSON.stringify([version, seed, 'sound-v2', name])));
 
   // --- tempo, key, progression ---------------------------------------------------------------
   const tempoRoll = stream('tempo').next();
-  const tempoBpm = round2(lerp(lane.bpm[0], lane.bpm[1], tempoRoll));
+  // Night stretches the beat (a duration factor, so the BPM divides by it).
+  const tempoBpm = round2(lerp(lane.bpm[0], lane.bpm[1], tempoRoll) / night.tempoMultiplier);
 
   const keyMidi = KEY_MIDIS[Math.floor(stream('key').next() * KEY_MIDIS.length) % KEY_MIDIS.length];
   const template =
@@ -202,7 +227,8 @@ export function buildSound(rawInputs, seed, stormPhaseOffsetSec) {
   const rareTraits = computeRareTraits(rawInputs);
   const rareEffects = {
     full_moon: { enabled: rareTraits.full_moon, bell: { semitones: 12, gainDb: -22 } },
-    local_midnight: { enabled: rareTraits.local_midnight, subBass: { semitones: -12, gainDb: -10 } },
+    // A quiet deep fifth under the score (design-spec §3): seven semitones down, not an octave.
+    local_midnight: { enabled: rareTraits.local_midnight, subBass: { semitones: -7, gainDb: -10 } },
     thunderstorm: {
       enabled: rareTraits.thunderstorm,
       rumble: { startSec: 0.2, endSec: 2.0, periodSec: 8, phaseOffsetSec: roundLaneNumber(finiteOr(stormPhaseOffsetSec, 0), 0) },
@@ -216,6 +242,7 @@ export function buildSound(rawInputs, seed, stormPhaseOffsetSec) {
     laneIndex: selection.laneIndex,
     laneLabel: selection.laneLabel,
     tempoBpm,
+    night,
     swing: lane.swing,
     keyMidi,
     rootNote: `${PITCH_CLASSES[((keyMidi % 12) + 12) % 12]}${Math.floor(keyMidi / 12) - 1}`,
@@ -253,17 +280,17 @@ function buildSoundExplanation(sound, selection, dwell) {
     .sort((a, b) => b.score - a.score)
     .map((entry) => ({
       ...entry,
-      detail: `weight ${entry.weight} × ${entry.value.toFixed(2)} = ${entry.score.toFixed(2)} (${Math.round(entry.share * 100)}% of the winning score)`,
-      text: `${entry.label} — weight ${entry.weight} × ${entry.value.toFixed(2)} = ${entry.score.toFixed(2)} (${Math.round(entry.share * 100)}% of the winning score)`,
+      detail: `weight ${entry.weight}, hashed value ${entry.value.toFixed(2)}, score ${entry.score.toFixed(2)} (${Math.round(entry.share * 100)}% of the winning score)`,
+      text: `${entry.label} — weight ${entry.weight}, hashed value ${entry.value.toFixed(2)}, score ${entry.score.toFixed(2)} (${Math.round(entry.share * 100)}% of the winning score)`,
     }));
 
   let dwellText;
   if (dwell.drumsNative) {
     dwellText = `${lane.label} plays drums from the start. Drums never change which lane is picked.`;
   } else if (dwell.reached) {
-    dwellText = `Drums came in after ${dwell.thresholdSec} s on the page (you stayed ${Math.round(dwell.dwellSec)} s). Drums never change which lane is picked.`;
+    dwellText = `Drums came in ${dwell.thresholdSec} s after the reveal (posted ${Math.round(dwell.dwellSec)} s after the reveal). Drums never change which lane is picked.`;
   } else {
-    dwellText = `Drums come in after ${dwell.thresholdSec} s on the page. Drums never change which lane is picked.`;
+    dwellText = `Drums come in ${dwell.thresholdSec} s after the reveal. Drums never change which lane is picked.`;
   }
 
   return {
@@ -276,7 +303,8 @@ function buildSoundExplanation(sound, selection, dwell) {
       `Each of the eleven inputs is hashed with each of the six lane names to give a number from 0 to 1; ` +
       `that number times the input's weight is its score for the lane, and the lane with the highest total wins. ` +
       `${selection.laneLabel} scored ${selection.totalScore.toFixed(2)} against ${selection.runnerUp.laneLabel} at ` +
-      `${selection.runnerUp.totalScore.toFixed(2)}. Same inputs and generator version always pick the same lane.`,
+      `${selection.runnerUp.totalScore.toFixed(2)}. Same inputs and generator version always pick the same lane.` +
+      ` Displayed values are rounded separately, so they are not an exact equation.`,
     hash: selection.hash,
     totalScore: selection.totalScore,
     laneIndex: selection.laneIndex,

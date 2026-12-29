@@ -13,7 +13,7 @@
 //   6. the dwell gate only opens the drum layer — it never changes the lane
 //   7. the v1.1.0 recipe is the v1.0.0 picture + the new seed + the new sound (v1.0.0 untouched)
 
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildRecipe as buildV1 } from '../src/engine/gen-v1.js';
-import { buildRecipe, deriveSeed, GENERATOR_VERSION } from '../src/engine/gen-v1.1.js';
+import { buildRecipe, deriveSeed, deriveSoundSeed, GENERATOR_VERSION } from '../src/engine/gen-v1.1.js';
 import {
   LANES,
   LANE_INPUT_KEYS,
@@ -33,7 +33,7 @@ import {
   selectSoundLane,
   soundLaneHash,
 } from '../src/engine/lanes.js';
-import { DEFAULT_DWELL_THRESHOLD_SEC, dwellGate, isDwellReached } from '../src/engine/sound-v2.js';
+import { DEFAULT_DWELL_THRESHOLD_SEC, dwellGate, isDwellReached, nightScore } from '../src/engine/sound-v2.js';
 import { FIXTURE_A, FIXTURE_B, FIXTURE_C, withOverrides } from './fixtures.mjs';
 import { createVinylBarAudio } from '../src/audio/vinyl-bar.js';
 
@@ -340,25 +340,28 @@ test('lanes: any single input change can change the lane', () => {
 // ---------- 5. the sound recipe and its snapshot hash ----------
 
 const SOUND_SNAPSHOT = {
-  A: 'cc429ff6748cf814fa6d33afb9dd94370410b63e694506cc063fd573163a6480',
-  B: '8aaafe39711666603dd33209a6cbf2260ab303100d02bb0c2bbc66ae865f8a77',
-  C: '368c9277e8e8df0254abaf0af76b6d2c2bdf8be857f4d8942359d3985115e41c',
+  A: '224f0fe61316025f47bdc460c5ffc3e5ef5d79e1559a64f60b9771e3504926a8',
+  B: '3feefeb53347bf2a7000b76436366e1c81f147267797dd546a1c1987b8f5f966',
+  C: '94e44388c64d1e3ab091361b81f33c1d07b75ff1e6659d7a1444f4989ac6c751',
 };
 const V11_GOLDEN = {
   A: {
-    seed: '0a9b0e5653ea3731f48f5827d2ee8f0e36f307c1a5648a963dd78cf7079661b1',
+    seed: '68f0da626588e3d4ad15fa0b2b8c4eaec013f940fc9bf9c643085c0da5327ed4',
+    soundSeed: '258b828c36e51cff0f7402c62b424ce148fb3045c62ed973e125920a30c37f80',
     paletteHash: '2ab7c72b139d0712ee6ed84832b03d2a959c495121b25f9adad0934892468f78',
     lane: 'mellow_groove',
     laneHash: '6524f3067e78f63b57e7b282ee01e9f1cd87f416ecf2f389006f622cbe2ee45c',
   },
   B: {
-    seed: '9c4b0b289f5136be20269f6a883716675c22014c2e3b9d4032317924b7808c72',
+    seed: 'dc3e84de62e53e8d4d80ae8b648a54b1d07c54e776bf4c8143b70acaf837cf49',
+    soundSeed: '32bb0c6e99f7974f16cd44fe3bb739f9c52004de5031b85d638aed65092c3bc1',
     paletteHash: 'cace9b2642028f292ea5a8b21f10b69d58cfeca07b18ca670795330f7ef0b580',
     lane: 'city_pop',
     laneHash: 'dc11a0cf59d8fca4f83b2b7ef62d651b829bff7c07fc0e0b0e8183d974073a80',
   },
   C: {
-    seed: '62139d7762fe480157807ec9afe76c924d06e5b73ca1003ff4a986eee35edfe3',
+    seed: 'f9e5b834942242b23a97c337827f8d6b19c45094a95c7115283030429b7c1a22',
+    soundSeed: '40907001f0afc055749589983cc2f49177a844dcc8352a482c4578f7e5e5334a',
     paletteHash: 'd025f61e2d04e2b4e7711778226de07c2d4fb618fe3f92154b7cc3779ed915d1',
     lane: 'city_pop',
     laneHash: 'da040a52227c1b7dd80166d607473e83cea0ee233c74968979c643785f2b6697',
@@ -382,8 +385,13 @@ test('sound: every groove element is present and in range', () => {
     const lane = LANES[sound.laneIndex];
     assert.equal(sound.engine, 'vinyl-bar-v2');
     assert.equal(sound.laneLabel, lane.label);
-    // tempo inside the lane's BPM range
-    assert.ok(sound.tempoBpm >= lane.bpm[0] && sound.tempoBpm <= lane.bpm[1], 'tempo in lane range');
+    // Tempo: the lane roll sits inside the lane's BPM range, and the night duration factor only
+    // slows it (base = tempoBpm * tempoMultiplier must be back inside the lane range).
+    const baseTempo = sound.tempoBpm * sound.night.tempoMultiplier;
+    assert.ok(baseTempo >= lane.bpm[0] - 0.06 && baseTempo <= lane.bpm[1] + 0.06, 'base tempo in lane range');
+    assert.ok(sound.tempoBpm <= baseTempo + 0.011, 'night never speeds the tempo up');
+    assert.equal(sound.night.tempoMultiplier, nightScore(recipe.sky.brightness).tempoMultiplier);
+    assert.equal(sound.night.pitchMultiplier, nightScore(recipe.sky.brightness).pitchMultiplier);
     assert.equal(sound.swing, lane.swing);
     // a key, and four chords from the warm voicing set (no bare fifth)
     assert.ok(Number.isInteger(sound.keyMidi) && sound.keyMidi >= 41 && sound.keyMidi <= 50);
@@ -481,21 +489,26 @@ test('dwell: the gate defaults to 20 s, honours the stored values, and never re-
 
 // ---------- 7. the v1.1.0 recipe ----------
 
-test('v1.1.0: same picture and palette as v1.0.0, new seed, new sound, no cathedral audio block', () => {
+test('v1.1.0: same picture, palette and visual seed as v1.0.0, new sound, no cathedral audio block', () => {
   assert.equal(GENERATOR_VERSION, 'v1.1.0');
   for (const [name, fixture] of Object.entries({ A: FIXTURE_A, B: FIXTURE_B, C: FIXTURE_C })) {
     const v1 = buildV1(fixture);
     const v11 = buildRecipe(fixture);
     // visual fields are the exact same objects (v1.0.0 fields never move)
-    for (const field of ['palette', 'sky', 'temperatureShift', 'haze', 'grain', 'wind', 'layout', 'scale', 'pulse', 'halo', 'motif', 'midnightWash', 'stormFlash', 'rareTraits', 'mood', 'rhythm']) {
+    for (const field of ['palette', 'sky', 'temperatureShift', 'haze', 'grain', 'wind', 'layout', 'scale', 'pulse', 'halo', 'motif', 'midnightWash', 'stormFlash', 'rareTraits', 'mood', 'rhythm', 'seed']) {
       assert.equal(JSON.stringify(v11[field]), JSON.stringify(v1[field]), `fixture ${name}: ${field} drifted from v1.0.0`);
     }
     assert.equal(v11.paletteHash, v1.paletteHash, `fixture ${name}: palette hash must match v1.0.0`);
     assert.equal(v11.paletteHash, V11_GOLDEN[name].paletteHash);
     assert.equal(v11.generatorVersion, 'v1.1.0');
+    // The visual seed is the v1.0.0 seed: device type never enters the picture. Device type only
+    // enters the separate sound seed.
     assert.equal(v11.seed, V11_GOLDEN[name].seed);
-    assert.notEqual(v11.seed, v1.seed, 'v1.1.0 must never reuse a v1.0.0 seed');
+    assert.equal(v11.seed, v1.seed);
     assert.equal(v11.seed, deriveSeed(fixture));
+    assert.equal(v11.soundSeed, V11_GOLDEN[name].soundSeed);
+    assert.equal(v11.soundSeed, deriveSoundSeed(fixture));
+    assert.notEqual(v11.soundSeed, v11.seed, 'the sound seed is its own stream');
     assert.equal('audio' in v11, false, 'v1.1.0 carries sound, not the v1.0.0 audio block');
     assert.ok(v11.sound && v11.soundExplanation);
     // The v1.0.0 generator is untouched: its own seed is still the frozen golden.
@@ -503,21 +516,39 @@ test('v1.1.0: same picture and palette as v1.0.0, new seed, new sound, no cathed
   }
 });
 
-test('v1.1.0: device type joins the seed; the other ten inputs hash exactly as v1.0.0 did', () => {
+test('v1.1.0: device type never changes a pixel; it only joins the sound seed and the sound', () => {
+  const desktop = buildRecipe({ ...FIXTURE_A, device_type: 'desktop' });
+  const mobile = buildRecipe({ ...FIXTURE_A, device_type: 'mobile' });
+  const tablet = buildRecipe({ ...FIXTURE_A, device_type: 'tablet' });
+  // Same picture, palette and visual seed for every device (renderFrame reads recipe.seed only).
+  for (const other of [mobile, tablet]) {
+    assert.equal(other.seed, desktop.seed, 'device type must not change the visual seed');
+    assert.equal(other.paletteHash, desktop.paletteHash);
+    for (const field of ['sky', 'palette', 'grain', 'wind', 'haze', 'halo', 'motif', 'layout', 'scale', 'pulse', 'stormFlash']) {
+      assert.equal(JSON.stringify(other[field]), JSON.stringify(desktop[field]), `device type changed visual ${field}`);
+    }
+  }
+  // The device types are still three distinct sound identities.
+  assert.equal(new Set([desktop.soundSeed, mobile.soundSeed, tablet.soundSeed]).size, 3);
+  assert.equal(deriveSeed({ ...FIXTURE_A, device_type: 'mobile' }), deriveSeed({ ...FIXTURE_A, device_type: 'desktop' }));
+});
+
+test('v1.1.0: device type joins the sound seed; the other ten inputs hash exactly as v1.0.0 did', () => {
   const v1 = buildV1(FIXTURE_A).seed;
-  const desktop = deriveSeed({ ...FIXTURE_A, device_type: 'desktop' });
-  const mobile = deriveSeed({ ...FIXTURE_A, device_type: 'mobile' });
-  const tablet = deriveSeed({ ...FIXTURE_A, device_type: 'tablet' });
-  assert.equal(new Set([desktop, mobile, tablet]).size, 3, 'each device type is its own identity');
-  assert.equal(deriveSeed(FIXTURE_A), desktop, 'a missing device type is a desktop');
-  // The v1.0.0 seed is still legible inside the v1.1.0 hash input, so v1.0.0 is not disturbed.
+  const desktop = deriveSoundSeed({ ...FIXTURE_A, device_type: 'desktop' });
+  const mobile = deriveSoundSeed({ ...FIXTURE_A, device_type: 'mobile' });
+  const tablet = deriveSoundSeed({ ...FIXTURE_A, device_type: 'tablet' });
+  assert.equal(new Set([desktop, mobile, tablet]).size, 3, 'each device type is its own sound identity');
+  assert.equal(deriveSoundSeed(FIXTURE_A), desktop, 'a missing device type is a desktop');
+  // The v1.0.0 seed is still legible inside the v1.1.0 sound-seed input, so v1.0.0 is not disturbed.
   assert.equal(
-    deriveSeed({ ...FIXTURE_A, device_type: 'desktop' }),
-    createHash('sha256').update(JSON.stringify(['v1.1.0', v1, 'desktop'])).digest('hex'),
+    deriveSoundSeed({ ...FIXTURE_A, device_type: 'desktop' }),
+    createHash('sha256').update(JSON.stringify(['v1.1.0', v1, 'desktop', 'sound'])).digest('hex'),
   );
   // Unknown / extra fields still change nothing.
   const noisy = buildRecipe({ ...FIXTURE_A, screen: { width: 1 }, viewport: { w: 2 }, dark_mode: true, device: { type: 'mobile' } });
   assert.equal(noisy.seed, buildRecipe(FIXTURE_A).seed);
+  assert.equal(noisy.soundSeed, buildRecipe(FIXTURE_A).soundSeed);
   assert.equal(JSON.stringify(noisy.sound), JSON.stringify(buildRecipe(FIXTURE_A).sound));
 });
 
@@ -582,6 +613,8 @@ test('audio: the vinyl-bar module imports in Node without touching window and ex
   for (const method of [
     'attachGestureUnlock',
     'startFromGesture',
+    'notifyToneReady',
+    'holdSilent',
     'updateRecipe',
     'setMuted',
     'isMuted',
@@ -590,8 +623,11 @@ test('audio: the vinyl-bar module imports in Node without touching window and ex
     'getLevel',
     'getLane',
     'setDrumsOn',
+    'freezeDrums',
     'resetDrumsGate',
     'getDrumsOn',
+    'hasPendingIntent',
+    'getRumbleLevel',
     'dispose',
   ]) {
     assert.equal(typeof audio[method], 'function', `vinyl-bar audio is missing ${method}()`);
@@ -652,4 +688,409 @@ test('audio: the controller reads every lever from recipe.sound', () => {
   assert.ok(source.includes('T.Vibrato') || source.includes('new T.Vibrato'), 'wow/flutter must be procedurally generated');
   assert.ok(source.includes('T.AutoFilter'), 'filter/wah must be a Tone.AutoFilter');
   assert.equal(source.includes('createCathedralAudio'), false, 'the v1 score is never created here');
+  // The corrected levers are read from the recipe, not hardcoded.
+  for (const field of ['decaySec', 'pitchMultiplier', 'getTimelineSeconds', 'notifyToneReady', 'freezeDrums']) {
+    assert.ok(source.includes(field), `vinyl-bar.js never reads ${field}`);
+  }
 });
+
+// ---------- 9. the controller: activation intent, drums freeze, shared timeline ----------
+
+function makeFakeTone(options = {}) {
+  const instances = [];
+  const listeners = { pointerdown: [], keydown: [] };
+  const param = () => ({
+    value: 0,
+    ramps: [],
+    rampTo(value, time) {
+      this.value = value;
+      this.ramps.push([value, time]);
+    },
+  });
+  const node = (name, extra = {}) => {
+    const created = {
+      name,
+      connected: [],
+      connect(target) {
+        created.connected.push(target);
+        return target;
+      },
+      toDestination() {
+        return created;
+      },
+      dispose() {},
+      start() {
+        return created;
+      },
+      stop() {},
+      triggerAttackRelease() {},
+      ...extra,
+    };
+    instances.push(created);
+    return created;
+  };
+  const transport = { bpm: param(), swing: 0, swingSubdivision: '8n', stop() {}, start() {} };
+  let startCalls = 0;
+  const Tone = {
+    start() {
+      startCalls += 1;
+      return typeof options.start === 'function' ? options.start(startCalls) : Promise.resolve();
+    },
+    getTransport: () => transport,
+    FMSynth: function FMSynth() {},
+    Limiter: function Limiter() {
+      return node('Limiter');
+    },
+    Gain: function Gain(initial) {
+      return node('Gain', { gain: param(), initial });
+    },
+    Analyser: function Analyser(opts) {
+      return node('Analyser', { options: opts, getValue: () => new Float32Array(256) });
+    },
+    Vibrato: function Vibrato(opts) {
+      return node('Vibrato', { options: opts, frequency: param(), depth: param() });
+    },
+    Reverb: function Reverb(opts) {
+      return node('Reverb', { options: opts, wet: param(), ready: Promise.resolve() });
+    },
+    AutoFilter: function AutoFilter(opts) {
+      const filter = node('AutoFilter', { options: opts });
+      filter.baseFrequency = 0;
+      filter.octaves = 0;
+      filter.depth = param();
+      filter.frequency = param();
+      filter.filter = { Q: param() };
+      return filter;
+    },
+    PolySynth: function PolySynth() {
+      return node('PolySynth');
+    },
+    Synth: function Synth() {
+      return node('Synth');
+    },
+    MonoSynth: function MonoSynth() {
+      return node('MonoSynth');
+    },
+    MembraneSynth: function MembraneSynth() {
+      return node('MembraneSynth');
+    },
+    NoiseSynth: function NoiseSynth() {
+      return node('NoiseSynth');
+    },
+    Filter: function Filter() {
+      return node('Filter');
+    },
+    Noise: function Noise() {
+      return node('Noise');
+    },
+    Sequence: function Sequence() {
+      return node('Sequence', { events: [] });
+    },
+  };
+  const document = {
+    addEventListener(type, fn) {
+      listeners[type] = listeners[type] || [];
+      listeners[type].push(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners[type] = (listeners[type] || []).filter((entry) => entry !== fn);
+    },
+  };
+  const window = { Tone };
+  return {
+    Tone,
+    window,
+    document,
+    listeners,
+    instances,
+    transport,
+    get startCalls() {
+      return startCalls;
+    },
+  };
+}
+
+/** Install a fake browser for one test and always restore the Node globals afterwards. */
+async function withFakeBrowser(fake, run) {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.window = fake.window;
+  globalThis.document = fake.document;
+  try {
+    return await run();
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+}
+
+/** Drain the microtasks a start attempt awaits (Tone.start, reverb.ready). */
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('controller: a trusted gesture recorded while Tone loads starts the score when Tone arrives', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  const recipe = buildRecipe(FIXTURE_B);
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(recipe);
+      audio.attachGestureUnlock();
+      // window.Tone is not there yet (QA-01: the bundle is held back): the gesture is remembered.
+      delete fake.window.Tone;
+      fake.listeners.keydown[0]();
+      assert.equal(audio.getState(), 'waiting');
+      assert.equal(audio.hasPendingIntent(), true);
+      assert.equal(fake.startCalls, 0);
+      // The bundle lands: one deferred retry is enough, no second gesture.
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      assert.equal(audio.getState(), 'starting');
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(audio.hasPendingIntent(), false);
+      assert.equal(fake.startCalls, 1);
+      assert.equal(audio.getLane(), recipe.sound.lane);
+      assert.equal(fake.listeners.keydown.length, 0, 'gesture listeners are released once running');
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: a rejected deferred unlock falls back to the next trusted gesture', async () => {
+  const fake = makeFakeTone({
+    start: (n) => (n === 1 ? Promise.reject(new Error('NotAllowedError: blocked')) : Promise.resolve()),
+  });
+  const audio = createVinylBarAudio();
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.attachGestureUnlock();
+      delete fake.window.Tone;
+      fake.listeners.keydown[0]();
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      await settle();
+      assert.equal(audio.getState(), 'failed');
+      assert.equal(audio.hasPendingIntent(), false);
+      assert.match(audio.getLastError(), /NotAllowedError/);
+      assert.equal(fake.listeners.keydown.length, 1, 'the trusted fallback stays available');
+      // The next trusted gesture retries inside the event and succeeds.
+      fake.listeners.keydown[0]();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(fake.startCalls, 2);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: a deferred unlock that never settles falls back after the watchdog', async () => {
+  const fake = makeFakeTone({
+    start: (n) => (n === 1 ? new Promise(() => {}) : Promise.resolve()),
+  });
+  const audio = createVinylBarAudio();
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.attachGestureUnlock();
+      delete fake.window.Tone;
+      fake.listeners.keydown[0]();
+      fake.window.Tone = fake.Tone;
+      audio.notifyToneReady();
+      assert.equal(audio.getState(), 'starting');
+      mock.timers.tick(3000);
+      assert.equal(audio.getState(), 'failed');
+      assert.equal(audio.hasPendingIntent(), false);
+      // A new trusted gesture is not blocked by the stalled attempt.
+      fake.listeners.keydown[0]();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(fake.startCalls, 2);
+    });
+  } finally {
+    mock.timers.reset();
+    audio.dispose();
+  }
+});
+
+test('controller: dispose cancels a remembered gesture and any pending attempt', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  await withFakeBrowser(fake, async () => {
+    audio.updateRecipe(buildRecipe(FIXTURE_B));
+    audio.attachGestureUnlock();
+    delete fake.window.Tone;
+    fake.listeners.keydown[0]();
+    assert.equal(audio.getState(), 'waiting');
+    audio.dispose();
+    fake.window.Tone = fake.Tone;
+    audio.notifyToneReady();
+    await settle();
+    assert.equal(audio.getState(), 'disposed');
+    assert.equal(audio.hasPendingIntent(), false);
+    assert.equal(fake.startCalls, 0);
+    assert.equal(fake.instances.length, 0, 'no audio graph was ever built');
+  });
+});
+
+test('controller: the posted confirmation pins the stored drum gate and ignores the live timer', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  const draft = buildRecipe(FIXTURE_B); // city pop: drums wait for the dwell threshold
+  try {
+    await withFakeBrowser(fake, async () => {
+      assert.equal(draft.sound.dwell.drumsOn, false);
+      audio.updateRecipe(draft);
+      audio.startFromGesture();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      assert.equal(audio.getDrumsOn(), false);
+      // The live dwell timer opens the gate on the draft…
+      audio.setDrumsOn(true);
+      assert.equal(audio.getDrumsOn(), true);
+      // …and the posted confirmation pins it back to the stored record's gate (drums off).
+      audio.freezeDrums(false);
+      assert.equal(audio.getDrumsOn(), false);
+      audio.setDrumsOn(true); // a late live timer callback is ignored once frozen
+      assert.equal(audio.getDrumsOn(), false);
+      // Even a recipe claiming drums on cannot move the pinned confirmation gate.
+      audio.updateRecipe(buildRecipe({ ...FIXTURE_B, dwell_sec: 25 }));
+      assert.equal(audio.getDrumsOn(), false);
+      // A retry hands the gate back to the recipe.
+      audio.resetDrumsGate();
+      assert.equal(audio.getDrumsOn(), true);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: holdSilent keeps the output at zero until the replay gate releases it', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(buildRecipe(FIXTURE_B));
+      audio.holdSilent(true);
+      audio.startFromGesture(); // the replay tap: the context starts inside this event
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      const limiter = fake.instances.find((instance) => instance.name === 'Limiter');
+      const master = fake.instances.find((instance) => instance.name === 'Gain' && instance.connected.includes(limiter));
+      assert.ok(master, 'masterGain feeds the limiter');
+      const lastGain = () => master.gain.ramps[master.gain.ramps.length - 1][0];
+      assert.equal(lastGain(), 0, 'the graph is running but silent while the gate is unresolved');
+      audio.holdSilent(false);
+      assert.ok(lastGain() > 0, 'releasing the hold ramps the score in');
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: the reverb tail is the versioned recipe decay, fixed at graph build', async () => {
+  const fake = makeFakeTone();
+  const audio = createVinylBarAudio();
+  const recipe = buildRecipe(FIXTURE_B);
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(recipe);
+      audio.startFromGesture();
+      await settle();
+      const reverb = fake.instances.find((instance) => instance.name === 'Reverb');
+      assert.equal(reverb.options.decay, recipe.sound.reverb.decaySec, 'the controller uses sound.reverb.decaySec');
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('controller: the storm swell follows the shared visual clock (replay from a nonzero snapshot_t)', async () => {
+  const fake = makeFakeTone();
+  const recipe = buildRecipe({ ...FIXTURE_A, weather_code: 95 });
+  assert.equal(recipe.rareTraits.thunderstorm, true);
+  assert.equal(recipe.sound.rareEffects.thunderstorm.enabled, true);
+  let timeline = 1.0; // a replay starting at snapshot_t = 1 s sits inside the 0.2–2.0 s swell
+  const audio = createVinylBarAudio({ getTimelineSeconds: () => timeline });
+  try {
+    await withFakeBrowser(fake, async () => {
+      audio.updateRecipe(recipe);
+      audio.startFromGesture();
+      await settle();
+      assert.equal(audio.getState(), 'running');
+      await waitMs(140); // the rumble tick runs every 50 ms
+      assert.ok(audio.getRumbleLevel() > 0.2, `swell expected at t=1.0, got ${audio.getRumbleLevel()}`);
+      timeline = 5.0; // the same score, visual clock outside the swell window
+      await waitMs(200);
+      assert.ok(audio.getRumbleLevel() < 0.01, `no swell expected at t=5.0, got ${audio.getRumbleLevel()}`);
+    });
+  } finally {
+    audio.dispose();
+  }
+});
+
+test('night: pitch and tempo multipliers follow the design-spec §2 brightness curve; midnight sub is a fifth', () => {
+  // Hour 13 (brightness 1.0) carries no night change; hour 21 (brightness 0.18) is full night.
+  assert.deepEqual(nightScore(1.0), { night: 0, pitchMultiplier: 1, tempoMultiplier: 1 });
+  const deep = nightScore(0.18);
+  assert.equal(deep.night, 1);
+  assert.ok(Math.abs(deep.pitchMultiplier - 2 / 3) < 0.001, `pitch ${deep.pitchMultiplier}`);
+  assert.equal(deep.tempoMultiplier, 1.3);
+  // Dusk sits between the two and never overshoots.
+  const dusk = nightScore(0.52);
+  assert.ok(dusk.night > 0 && dusk.night < 1);
+  assert.ok(dusk.pitchMultiplier > deep.pitchMultiplier && dusk.pitchMultiplier < 1);
+  assert.ok(dusk.tempoMultiplier > 1 && dusk.tempoMultiplier < 1.3);
+
+  const noon = buildRecipe({ ...FIXTURE_B, time_of_day: 13 });
+  assert.deepEqual(noon.sound.night, { night: 0, pitchMultiplier: 1, tempoMultiplier: 1 });
+  const nightRecipe = buildRecipe({ ...FIXTURE_B, time_of_day: 21 });
+  assert.equal(nightRecipe.sound.night.night, 1);
+  assert.ok(Math.abs(nightRecipe.sound.night.pitchMultiplier - 2 / 3) < 0.001, 'night lowers the pitch to 2/3');
+  assert.equal(nightRecipe.sound.night.tempoMultiplier, 1.3, 'night stretches the beat by 1.3×');
+  // The recipe's tempoBpm is already the slowed BPM: multiplying back returns the lane roll.
+  const lane = LANES[nightRecipe.sound.laneIndex];
+  const baseTempo = nightRecipe.sound.tempoBpm * nightRecipe.sound.night.tempoMultiplier;
+  assert.ok(baseTempo >= lane.bpm[0] - 0.06 && baseTempo <= lane.bpm[1] + 0.06, 'base tempo stays in the lane range');
+
+  // Local midnight adds a quiet deep fifth under the score (design-spec §3), not an octave.
+  const midnight = buildRecipe({ ...FIXTURE_B, time_of_day: 0 });
+  assert.equal(midnight.rareTraits.local_midnight, true);
+  assert.equal(midnight.sound.rareEffects.local_midnight.enabled, true);
+  assert.equal(midnight.sound.rareEffects.local_midnight.subBass.semitones, -7);
+  assert.equal(midnight.sound.rareEffects.local_midnight.subBass.gainDb, -10);
+
+  // The explanation rows describe what the code computes: night pitch/tempo on the time row and
+  // the device as a sound-only input.
+  const timeRow = buildRecipe(FIXTURE_B).explanations.find((row) => row.key === 'time_of_day');
+  assert.match(timeRow.effectText, /Night lowers the pitch toward two thirds and slows the tempo/);
+  assert.match(timeRow.effectText, /weight 1\.4/);
+  const deviceRow = buildRecipe(FIXTURE_B).explanations.find((row) => row.key === 'device_type');
+  assert.match(deviceRow.effectText, /does not change the picture/);
+});
+
+test('explanations: dwell text is relative to the reveal and rounded factors are not printed as an equation', () => {
+  const dry = buildRecipe({ ...FIXTURE_B, message: 'slow light over water' });
+  assert.equal(dry.sound.dwell.drumsOn, false, 'city pop waits for the dwell threshold');
+  assert.match(dry.soundExplanation.dwellText, /Drums come in 20 s after the reveal\./);
+  assert.equal(/on the page/.test(dry.soundExplanation.dwellText), false, 'the dwell clock starts at the reveal');
+  const stayed = buildRecipe({ ...FIXTURE_B, message: 'slow light over water', dwell_sec: 26 });
+  assert.match(stayed.soundExplanation.dwellText, /Drums came in 20 s after the reveal \(posted 26 s after the reveal\)/);
+  for (const entry of dry.soundExplanation.contributions) {
+    assert.equal(/×| = /.test(entry.text), false, `rounded factors must not look like an exact equation: ${entry.text}`);
+    assert.match(entry.text, /weight \d/);
+    assert.match(entry.text, /hashed value \d/);
+    assert.match(entry.text, /score \d/);
+  }
+  assert.match(dry.soundExplanation.effectText, /rounded separately/);
+});
+

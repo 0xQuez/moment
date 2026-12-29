@@ -33,6 +33,7 @@ import { DEFAULT_DWELL_THRESHOLD_SEC } from '@/engine/sound-v2.js';
 import { wrapHours } from '@/lib/clock';
 import { detectDeviceType, type DeviceType } from '@/lib/device';
 import { readMutedPreference, writeMutedPreference } from '@/lib/prefs';
+import { loadVendor } from '@/lib/vendor-client';
 import {
   MESSAGE_MAX_CODE_POINTS,
   RhythmRecorder,
@@ -130,6 +131,8 @@ export default function Page() {
   /** `performance.now()` when the reveal began — the dwell clock (PLAN "time spent", v1.1.0). */
   const revealStartedAtRef = useRef<number | null>(null);
   const dwellTimerRef = useRef<number | null>(null);
+  /** `performance.now()` when drums are due (reveal start + threshold), for resuming a draft. */
+  const dwellDeadlineAtRef = useRef<number | null>(null);
 
   const [attempt, setAttempt] = useState(0);
   const [loadState, setLoadState] = useState<LoadState>('loading');
@@ -153,9 +156,19 @@ export default function Page() {
   // ---------- score: created once, unlocked by the first trusted gesture ----------
 
   useEffect(() => {
-    const audio = createVinylBarAudio();
+    // The score listens for the first trusted gesture at once and reads the canvas's painted time
+    // for the storm swell, so audio and art share one timeline.
+    const audio = createVinylBarAudio({
+      getTimelineSeconds: () => canvasRef.current?.getTimeSeconds() ?? 0,
+    });
     audioRef.current = audio;
     audio.attachGestureUnlock();
+    // A gesture recorded while the Tone bundle was still loading is retried when it arrives.
+    loadVendor('Tone')
+      .then(() => audio.notifyToneReady())
+      .catch(() => {
+        // Audio failure alone never prevents the art from being revealed or posted.
+      });
     // Debug handle for automated checks (state only; nothing on this object makes sound).
     (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
     return () => {
@@ -262,10 +275,60 @@ export default function Page() {
 
   const recipe: Recipe | null = useMemo(() => (draftInputs ? buildRecipe(draftInputs) : null), [draftInputs]);
 
-  // Keep the score's parameters in step with the live recipe (typing, rhythm, clock test).
+  // Once posted, the saved record (`raw_inputs`, including its dwell_sec) is the recipe the
+  // confirmation shows and the score plays; before that the live draft is. Both the score and the
+  // explanation rows read `activeRecipe`, so the confirmation can never drift from the record.
+  const frozenMoment = post.status === 'posted' ? post.posted : undefined;
+  const frozenRecipe: Recipe | null = useMemo(
+    () => (frozenMoment ? buildRecipe(frozenMoment.raw_inputs) : null),
+    [frozenMoment],
+  );
+  const activeRecipe: Recipe | null = frozenRecipe ?? recipe;
+
+  // Keep the score's parameters in step with the active recipe (typing, rhythm, clock test, and
+  // the frozen record's stored dwell gate after posting).
   useEffect(() => {
-    audioRef.current?.updateRecipe(recipe);
-  }, [recipe]);
+    audioRef.current?.updateRecipe(activeRecipe);
+  }, [activeRecipe]);
+
+  // ---------- the live dwell clock (drums only; v1.1.0) ----------
+
+  const clearDwellTimer = useCallback(() => {
+    if (dwellTimerRef.current !== null) {
+      window.clearTimeout(dwellTimerRef.current);
+      dwellTimerRef.current = null;
+    }
+  }, []);
+
+  /** Open the drum gate once, `delayMs` from now. The lane, chords and seed never move. */
+  const armDwellTimer = useCallback(
+    (delayMs: number) => {
+      clearDwellTimer();
+      dwellTimerRef.current = window.setTimeout(() => {
+        dwellTimerRef.current = null;
+        audioRef.current?.setDrumsOn(true);
+        setAnnouncement('Drums are in.');
+      }, Math.max(0, delayMs));
+    },
+    [clearDwellTimer],
+  );
+
+  /**
+   * A failed save put the draft back on its live clock: the timer stopped at the Post click, so
+   * resume it for whatever is left of the threshold (opening the gate now if it already passed).
+   */
+  const resumeDwellClock = useCallback(() => {
+    const deadline = dwellDeadlineAtRef.current;
+    if (deadline === null) return;
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      clearDwellTimer();
+      audioRef.current?.setDrumsOn(true);
+      setAnnouncement('Drums are in.');
+      return;
+    }
+    armDwellTimer(remaining);
+  }, [armDwellTimer, clearDwellTimer]);
 
   // ---------- reveal: world + first painted frame -> 280 ms veil, 680 ms fade, then t advances ----------
 
@@ -279,12 +342,8 @@ export default function Page() {
     // The dwell clock starts at the reveal: 20 s later the drum layer fades in (v1.1.0). It only
     // opens the drum gate — the lane, the chords and the seed never move.
     revealStartedAtRef.current = performance.now();
-    if (dwellTimerRef.current !== null) window.clearTimeout(dwellTimerRef.current);
-    dwellTimerRef.current = window.setTimeout(() => {
-      dwellTimerRef.current = null;
-      audioRef.current?.setDrumsOn(true);
-      setAnnouncement('Drums are in.');
-    }, DEFAULT_DWELL_THRESHOLD_SEC * 1000);
+    dwellDeadlineAtRef.current = revealStartedAtRef.current + DEFAULT_DWELL_THRESHOLD_SEC * 1000;
+    armDwellTimer(DEFAULT_DWELL_THRESHOLD_SEC * 1000);
 
     if (reducedMotion) {
       setStage(3);
@@ -295,18 +354,15 @@ export default function Page() {
       window.setTimeout(() => setStage(2), REVEAL_VEIL_MS),
       window.setTimeout(() => setStage(3), REVEAL_FADE_MS),
     ];
-  }, [loadState, visualReady, hasWorld, reducedMotion]);
+  }, [loadState, visualReady, hasWorld, reducedMotion, armDwellTimer]);
 
   useEffect(
     () => () => {
       revealTimersRef.current.forEach((id) => window.clearTimeout(id));
       revealTimersRef.current = [];
-      if (dwellTimerRef.current !== null) {
-        window.clearTimeout(dwellTimerRef.current);
-        dwellTimerRef.current = null;
-      }
+      clearDwellTimer();
     },
-    [],
+    [clearDwellTimer],
   );
 
   // Focus lands on the posted heading only when focus was inside the submitting form.
@@ -407,13 +463,6 @@ export default function Page() {
 
   // ---------- posting ----------
 
-  const frozenMoment = post.status === 'posted' ? post.posted : undefined;
-  const frozenRecipe: Recipe | null = useMemo(
-    () => (frozenMoment ? buildRecipe(frozenMoment.raw_inputs) : null),
-    [frozenMoment],
-  );
-  const activeRecipe: Recipe | null = frozenRecipe ?? recipe;
-
   const trimmedCount = trimmedCodePointCount(message);
   const overLimit = trimmedCount > MESSAGE_MAX_CODE_POINTS;
   const messageValid = trimmedCount >= 1 && !overLimit;
@@ -470,6 +519,13 @@ export default function Page() {
     const active = typeof document === 'undefined' ? null : document.activeElement;
     const focusWasInForm = active === messageRef.current || active === postButtonRef.current;
 
+    // Captured at this click: the recipe the saved record will carry, its effective drum gate
+    // included. The live dwell timer stops here — if the 201 lands after the 20 s threshold, the
+    // confirmation must still sound the way the record does, not the way the draft timer would.
+    const savedRecipe = buildRecipe(raw_inputs);
+    const savedDrumsOn = !!(savedRecipe.sound && savedRecipe.sound.dwell && savedRecipe.sound.dwell.drumsOn);
+    clearDwellTimer();
+
     setPost({ status: 'submitting' });
     try {
       const response = await fetch('/api/moments', {
@@ -489,6 +545,12 @@ export default function Page() {
 
       if (response.status === 201 && payload && payload.moment) {
         const moment = payload.moment;
+        // The confirmation plays the record captured at the click: the same raw_inputs the
+        // server stored, with the gate captured at the click pinned (`savedDrumsOn`). The live
+        // dwell timer is already cleared, so a 201 that lands after the 20 s threshold cannot let
+        // the confirmation gain drums the saved record does not have.
+        audioRef.current?.updateRecipe(savedRecipe);
+        audioRef.current?.freezeDrums(savedDrumsOn);
         focusPostedHeadingRef.current = focusWasInForm;
         setPost({ status: 'posted', posted: moment, snapshotDataUrl: capture.snapshot_data_url });
         setYourMoments((list) => (list.some((item) => item.id === moment.id) ? list : [toYourMoment(moment), ...list]));
@@ -496,15 +558,18 @@ export default function Page() {
         return;
       }
 
+      // The draft is still a draft: put it back on its live dwell clock.
+      resumeDwellClock();
       const code = payload && typeof payload.code === 'string' ? payload.code : undefined;
       setPost({ status: 'error', error: postErrorCopy(code, response.status) });
       if (code === 'LINK_BLOCKED' || code === 'SLUR_BLOCKED') {
         messageRef.current?.focus();
       }
     } catch {
+      resumeDwellClock();
       setPost({ status: 'error', error: 'Your moment wasn’t posted. Try again.' });
     }
-  }, [canPost, world, message, rhythm, activeRecipe, deviceType]);
+  }, [canPost, world, message, rhythm, activeRecipe, deviceType, clearDwellTimer, resumeDwellClock]);
 
   // ---------- derived view state ----------
 
@@ -521,17 +586,15 @@ export default function Page() {
   const handleRetry = useCallback(() => {
     revealTimersRef.current.forEach((id) => window.clearTimeout(id));
     revealTimersRef.current = [];
-    if (dwellTimerRef.current !== null) {
-      window.clearTimeout(dwellTimerRef.current);
-      dwellTimerRef.current = null;
-    }
+    clearDwellTimer();
     revealStartedAtRef.current = null;
+    dwellDeadlineAtRef.current = null;
     audioRef.current?.resetDrumsGate();
     revealStartedRef.current = false;
     setStage(0);
     setVisualReady(false);
     setAttempt((count) => count + 1);
-  }, []);
+  }, [clearDwellTimer]);
 
   const handleFirstFrame = useCallback(() => {
     setVisualReady(true);
