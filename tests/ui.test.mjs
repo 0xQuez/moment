@@ -5,6 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +21,6 @@ import {
   estimateDataUrlBytes,
   roundSnapshotTime,
 } from '../src/lib/snapshot.ts';
-import { P5_VERSION } from '../src/lib/vendor-client.ts';
 import { createCathedralAudio } from '../src/audio/cathedral.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,11 +105,47 @@ test('design tokens: every ui.color and rare-trait badge value in globals.css ma
   assert.equal(cssVar('ease'), tokens.ui.motion.easeOut.toLowerCase());
 });
 
-test('pins: the p5 i18n cache key uses the exact pinned p5 version', () => {
+test('pins: the vendored p5 build is the pinned upstream bytes plus the documented i18n patch, with no remote translation fetch', () => {
   const pins = JSON.parse(read('docs/vendor-pins.json'));
-  assert.equal(P5_VERSION, pins.libraries.p5.version);
-  // p5 2.x keys its translation cache by `${navigator.language}-${p5.version}`.
-  assert.match(read('src/lib/vendor-client.ts'), /`\$\{navigator\.language\}-\$\{P5_VERSION\}`/);
+  const pin = pins.libraries.p5;
+
+  // The pinned vendored bytes are what the browser loads.
+  const vendorBytes = readFileSync(join(ROOT, pin.vendor));
+  const vendorText = vendorBytes.toString('utf8');
+  assert.equal(
+    createHash('sha256').update(vendorBytes).digest('hex'),
+    pin.sha256,
+    'public/vendor/p5.min.js drifted from docs/vendor-pins.json — run npm run sync-vendor',
+  );
+  assert.equal(vendorBytes.length, pin.bytes);
+
+  // It is exactly the upstream file with one documented patch applied.
+  assert.ok(pin.patch, 'the p5 pin must record its patch');
+  assert.equal(pin.upstreamSha256, pin.patch.upstreamSha256);
+  const patch = JSON.parse(read(pin.patch.file));
+  assert.equal(patch.package, 'p5');
+  assert.equal(patch.version, pin.version);
+  const upstreamText = readFileSync(join(ROOT, 'node_modules/p5/lib/p5.min.js'), 'utf8');
+  assert.equal(
+    createHash('sha256').update(upstreamText, 'utf8').digest('hex'),
+    pin.upstreamSha256,
+    'node_modules/p5/lib/p5.min.js is not the pinned upstream build',
+  );
+  assert.equal(upstreamText.split(patch.oldText).length - 1, 1, 'the patch target must match upstream exactly once');
+  assert.equal(
+    upstreamText.replace(patch.oldText, patch.newText),
+    vendorText,
+    'the vendored p5 must be upstream + the patch, nothing else',
+  );
+
+  // The loader that fetched a hosted translation JSON is gone, so p5 cannot make that request
+  // on any storage state (private mode, blocked cookies, sandboxed frame).
+  assert.equal(/extracted\.json/.test(vendorText), false, 'the bundled i18n fallback fetch is still present');
+  assert.equal(/\/translations\//.test(vendorText), false, 'the bundled i18n translation path is still present');
+
+  // The app no longer primes browser storage for p5: the bundle's behaviour cannot depend on it.
+  const client = read('src/lib/vendor-client.ts');
+  assert.equal(/localStorage/.test(client), false, 'vendor-client.ts must not depend on localStorage');
 });
 
 test('audio: the cathedral module imports in Node without touching window and exposes its controller', () => {

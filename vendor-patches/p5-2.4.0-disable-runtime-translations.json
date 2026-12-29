@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "package": "p5",
+  "version": "2.4.0",
+  "upstreamSha256": "52f7ebada940f4dfdaf5aef0026e42ed15681d5c41d4f2cb819ba38b119fd9f2",
+  "description": "Disables p5 2.4.0's runtime i18n loader. Upstream evaluates a translation promise that fetches ./<language>.json and then a jsDelivr-hosted translation file whenever localStorage has no cached entry; with storage blocked (private mode, disabled cookies, sandboxed iframes) it issues a third-party request. Moment allows zero remote requests, so the loader is replaced with an already-resolved promise and p5 keeps its built-in English message table. No other bytes are changed.",
+  "oldText": "Qa=new Promise(async t=>{if(Za)qa.addTranslations(Ya,JSON.parse(Za)),t();else try{let t=await fetch(`./${Ya}.json`);if(!t.ok)throw Error(`Cannot reach local file`);let n=await t.json();qa.addTranslations(Ya,n),Xa&&window.localStorage.setItem(`${Ya}-${p}`,JSON.stringify(n))}catch{try{let t=await fetch(`https://cdn.jsdelivr.net/npm/p5@${p}/translations/${Ya}/extracted.json`);if(!t.ok)throw Error(`Cannot reach CDN file`);let n=await t.json();qa.addTranslations(Ya,n),Xa&&window.localStorage.setItem(`${Ya}-${p}`,JSON.stringify(n))}catch{}}finally{t()}});",
+  "newText": "Qa=new Promise(t=>{t()});"
+}
