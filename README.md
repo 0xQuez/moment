@@ -69,7 +69,8 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `tests/snapshot-gate.test.mjs` | The 2% threshold and the exact mean-absolute-difference arithmetic the browser gate runs. |
 | `tests/sound.test.mjs` | Sound v2: lane roster, eight pinned lane hash vectors, device-only and city-only flips, the every-input-flips sweep, contribution arithmetic, audio parameter snapshot hashes, the dwell gate, the v1.1.0 recipe vs v1.0.0, the vinyl-bar module. |
 | `tests/ui.test.mjs` | Snapshot geometry + `snapshot_t` rounding, CSS-vs-design-token sync, p5 i18n pin, audio module import-safety. |
-| `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (10 tests per project): `/` first paint, two worlds, message edit, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
+| `tests/e2e/smoke.spec.ts` | The Desktop + Mobile Playwright suite (11 tests per project): `/` first paint, two worlds, message edit + sound row, posting, `?verifySnapshot=1` pixel diff, `?forceReplayError=1`, revisit strip, live replay, report dialog, board playback. |
+| `tests/e2e/legacy-v1.spec.ts` | The v1.0.0 replay guard: the three pre-revision moments still derive their stored seed + palette hash, match their snapshots inside 2%, show the ten v1.0.0 rows with no sound row, and still start the cathedral score. Skips if a record has left the public board. |
 | `tests/e2e/{db,helpers}.ts`, `global-{setup,teardown}.ts` | E2E bookkeeping: clear the local rate-limit budget, delete the run's synthetic moments, probes, canvas sampling, pixel diff. |
 | `playwright.config.ts` | Two projects (1280x800, 390x844), `next start` on :3100, workers 1. |
 | `docs/design-spec.md` | The visual/UI spec the engine implements (sections 2, 3, 5). |
@@ -858,8 +859,8 @@ explanation survives even when the live replay cannot start, and never depends o
 clock, weather or location. The client only renders it.
 
 **The E2E suite runs against the built app and its own storage side effects.** `npm run verify` is
-`test:unit && build && test:e2e`; Playwright boots `next start` on :3100 and runs ten serial tests
-in each of two projects (desktop 1280x800, mobile 390x844), so every assertion is made twice. It
+`test:unit && build && test:e2e`; Playwright boots `next start` on :3100 and runs eleven serial
+tests in each of two projects (desktop 1280x800, mobile 390x844), so every assertion is made twice. It
 records every request and fails on any host other than our origin and the snapshot bucket (the CDN
 list is named explicitly), fails on console/page errors, and fails on a 4xx/5xx it did not
 provoke. It measures the things a screenshot cannot: the world-vs-world canvas difference (36%),
