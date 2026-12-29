@@ -45,6 +45,7 @@ free-tier ceiling — is in [Live deployment and reliability](#live-deployment-a
 | `src/lib/use-muted.ts` | `useMutedPreference()` hook shared by `/board` and `/m/[id]` (same `moment_muted` key `/` uses). |
 | `src/lib/vendor-client.ts` | Local `/vendor/*` script loader (one shared promise per bundle); no storage priming, no remote request. |
 | `src/lib/first-gesture.js` | The inline pre-hydration bootstrap for `/`: `installFirstGesture()` (also serialized into the SSR HTML by `firstGestureBootstrapScript()`) records the first trusted gesture and creates + resumes an AudioContext inside it, so a key typed on the visible textarea before the client chunks land still starts the score. |
+| `src/lib/trusted-input.ts` | `isTrustedInput(event)`: the one predicate every activation entry point uses — a React synthetic event (through `nativeEvent`) or a native DOM event counts only when the browser's own `isTrusted` is true, so a script-dispatched click or keydown never starts the score. |
 | `src/lib/moderation-text.ts` | `redactIpAddresses()` + `sanitizeReportReason()`: free-text moderation/telemetry fields never keep an IP literal. |
 | `src/lib/generation-inputs.ts` | Version-controlled fields of a new record (`device_type`, the server-config `dwell_threshold_sec`, `dwell_sec`). |
 | `src/lib/prefs.ts` | `moment_muted` localStorage preference. |
@@ -907,6 +908,22 @@ plays the vinyl-bar record.
   160 ms, persists as `moment_muted` in localStorage, and keeps the graph running so unmute is
   instant; the unmute click itself is the gesture that starts a still-idle graph. Audio failure
   never blocks the art.
+- **Only a real gesture starts or resumes the score — after hydration too, not just before it.**
+  The pre-hydration bootstrap and both controllers' document listeners apply the same rule: an
+  event counts only when the browser marked it `isTrusted === true`, and anything else is dropped
+  before any state changes. `src/lib/trusted-input.ts` holds that one predicate for the controls
+  wired straight to an activation: the mute toggle (`AudioToggle` hands its click to
+  `handleToggleMute` on `/` and to `useMutedPreference` on `/board` and `/m/[id]`), `ReplayPlayer`'s
+  play/stop art and `Try replay again` and `Try sound again`, and `Play live replay` on `/m/[id]`,
+  which primes the score before `playing` flips. A timer that calls
+  `dispatchEvent(new KeyboardEvent('keydown'))` on the message box, or a script that calls
+  `button.click()`, therefore leaves `state` at `idle`, `hasPendingIntent()` false and the output at
+  zero RMS — even where a browser's autoplay policy would have allowed the sound. Real keyboard
+  input is unaffected: Enter and Space on a button are the browser's own trusted click. Deferred
+  work never invents activation — the Tone-delay retry, the 3 s watchdog and the replay gate only
+  replay an activation that already arrived on one of those boundaries, which is why the
+  effect-driven resume in `ReplayPlayer` (a retry click, or an unmute after priming while muted)
+  cannot be reached without a trusted click first.
 - **A gesture made *before* hydration counts too.** `/` is server-rendered, so the message box is
   visible and typable before any Next client chunk has arrived, and a click or key in that window
   used to be lost: the controller did not exist yet, so nothing recorded it and the score stayed

@@ -850,6 +850,13 @@ async function settle() {
 
 const waitMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * A real DOM keydown, as the browser delivers it to the controller's document gesture listener.
+ * The controller only accepts `isTrusted === true` (a script-dispatched event is not activation),
+ * so every simulated gesture has to carry the flag a browser would set.
+ */
+const trustedKeydown = () => ({ type: 'keydown', isTrusted: true });
+
 test('controller: a trusted gesture recorded while Tone loads starts the score when Tone arrives', async () => {
   const fake = makeFakeTone();
   const audio = createVinylBarAudio();
@@ -860,7 +867,7 @@ test('controller: a trusted gesture recorded while Tone loads starts the score w
       audio.attachGestureUnlock();
       // window.Tone is not there yet (QA-01: the bundle is held back): the gesture is remembered.
       delete fake.window.Tone;
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       assert.equal(audio.getState(), 'waiting');
       assert.equal(audio.hasPendingIntent(), true);
       assert.equal(fake.startCalls, 0);
@@ -890,7 +897,7 @@ test('controller: a rejected deferred unlock falls back to the next trusted gest
       audio.updateRecipe(buildRecipe(FIXTURE_B));
       audio.attachGestureUnlock();
       delete fake.window.Tone;
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       fake.window.Tone = fake.Tone;
       audio.notifyToneReady();
       await settle();
@@ -899,7 +906,7 @@ test('controller: a rejected deferred unlock falls back to the next trusted gest
       assert.match(audio.getLastError(), /NotAllowedError/);
       assert.equal(fake.listeners.keydown.length, 1, 'the trusted fallback stays available');
       // The next trusted gesture retries inside the event and succeeds.
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       await settle();
       assert.equal(audio.getState(), 'running');
       assert.equal(fake.startCalls, 2);
@@ -920,7 +927,7 @@ test('controller: a deferred unlock that never settles falls back after the watc
       audio.updateRecipe(buildRecipe(FIXTURE_B));
       audio.attachGestureUnlock();
       delete fake.window.Tone;
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       fake.window.Tone = fake.Tone;
       audio.notifyToneReady();
       assert.equal(audio.getState(), 'starting');
@@ -928,7 +935,7 @@ test('controller: a deferred unlock that never settles falls back after the watc
       assert.equal(audio.getState(), 'failed');
       assert.equal(audio.hasPendingIntent(), false);
       // A new trusted gesture is not blocked by the stalled attempt.
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       await settle();
       assert.equal(audio.getState(), 'running');
       assert.equal(fake.startCalls, 2);
@@ -946,7 +953,7 @@ test('controller: dispose cancels a remembered gesture and any pending attempt',
     audio.updateRecipe(buildRecipe(FIXTURE_B));
     audio.attachGestureUnlock();
     delete fake.window.Tone;
-    fake.listeners.keydown[0]();
+    fake.listeners.keydown[0](trustedKeydown());
     assert.equal(audio.getState(), 'waiting');
     audio.dispose();
     fake.window.Tone = fake.Tone;
@@ -1304,7 +1311,7 @@ test('controller: with no pre-hydration gesture nothing starts until a real one,
       assert.equal(early.taken, true, 'the bootstrap is released even with no gesture yet');
       for (const entries of env.listeners.values()) assert.equal(entries.length, 0);
       // The page's own listeners own the next gesture.
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       await settle();
       assert.equal(audio.getState(), 'running');
       assert.equal(fake.setContexts.length, 0, 'there was no pre-hydration context to adopt');
@@ -1365,7 +1372,7 @@ test('controller: a later page view in the same document cannot re-adopt the fir
       assert.equal(second.getActivation().early, false);
       assert.equal(fake.startCalls, 1, 'no second start without a second gesture');
       // One real gesture now starts it through the controller's own listeners.
-      fake.listeners.keydown[0]();
+      fake.listeners.keydown[0](trustedKeydown());
       await settle();
       assert.equal(second.getState(), 'running');
       assert.equal(fake.startCalls, 2);

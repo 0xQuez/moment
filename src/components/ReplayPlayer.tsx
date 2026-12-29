@@ -33,6 +33,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 
@@ -48,6 +49,7 @@ import {
   renderFrameToCanvas,
 } from '@/lib/snapshot';
 import { compareWithStoredSnapshot } from '@/lib/snapshot-gate';
+import { isTrustedInput } from '@/lib/trusted-input';
 import type { PublicMoment, Recipe } from '@/lib/types';
 import { loadVendor } from '@/lib/vendor-client';
 
@@ -199,6 +201,21 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
 
   useImperativeHandle(ref, () => ({ primeFromTap: primeScoreFromTap }), [primeScoreFromTap]);
 
+  /**
+   * The play/stop control of the art. Only a real click is a gesture: a script-dispatched click
+   * is dropped before anything happens — no primed score, no phase change, no audio
+   * (src/lib/trusted-input.ts). A keyboard Enter/Space on the button is a trusted click too.
+   */
+  const toggleFromClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (!isTrustedInput(event)) return;
+      // Prime inside this trusted click, before the parent flips `playing`.
+      if (!playing) primeScoreFromTap();
+      onTogglePlay();
+    },
+    [onTogglePlay, playing, primeScoreFromTap],
+  );
+
   // QA hooks: read once after mount (the SSR pass has no `window`).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -308,7 +325,9 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
 
       let audio = audioRef.current;
       if (!audio) {
-        // No tap prime (a programmatic start): create the score now and attempt the unlock.
+        // No tap prime (the retry button starts the player without one): create the score now and
+        // attempt the unlock. `playing` only ever flips from a click that passed the trusted-input
+        // check above, so this deferred resume rides that trusted activation.
         audio = createScoreFor(current.generator_version, { getTimelineSeconds: timelineForCanvas });
         audioRef.current = audio;
         (window as unknown as Record<string, unknown>).__MOMENT_AUDIO__ = audio;
@@ -377,6 +396,8 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
   }, [flags.forceError, failReplay]);
 
   // Mute changes apply to the running score; an explicit unmute retries activation in this task.
+  // `muted` only goes true -> false through `useMutedPreference`'s toggle, which drops untrusted
+  // clicks (src/lib/trusted-input.ts), so this deferred resume rides a real gesture.
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -429,7 +450,9 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
     setImageBroken(true);
   }, [imgSrc, moment.snapshot_url]);
 
-  const retrySound = useCallback(() => {
+  const retrySound = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    // Only a real click may retry the unlock: a script-dispatched click is not a gesture.
+    if (!isTrustedInput(event)) return;
     const audio = audioRef.current;
     if (!audio) {
       if (playing) void startReplay();
@@ -493,7 +516,15 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
           <p className="replay-notice-text">
             {imageBroken ? BOTH_IMAGES_UNAVAILABLE_COPY : REPLAY_UNAVAILABLE_COPY}
           </p>
-          <button type="button" className="text-button" onClick={onTogglePlay}>
+          <button
+            type="button"
+            className="text-button"
+            onClick={(event) => {
+              // Only a real click may retry: a script-dispatched one changes nothing.
+              if (!isTrustedInput(event)) return;
+              onTogglePlay();
+            }}
+          >
             Try replay again
           </button>
         </div>
@@ -522,11 +553,7 @@ export const ReplayPlayer = forwardRef<ReplayPlayerHandle, ReplayPlayerProps>(fu
           className="card-art"
           aria-label={playing ? `Stop replay of ${moment.stamp}` : `Play ${moment.stamp}`}
           aria-pressed={playing}
-          onClick={() => {
-            // Prime inside this trusted click before the parent flips `playing`.
-            if (!playing) primeScoreFromTap();
-            onTogglePlay();
-          }}
+          onClick={toggleFromClick}
           data-replay-toggle="1"
         >
           {frame}

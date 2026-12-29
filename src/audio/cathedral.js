@@ -337,7 +337,11 @@ export function createCathedralAudio() {
 
   // ---------- first-gesture unlock ----------
 
-  function onGesture() {
+  function onGesture(event) {
+    // Only a real user gesture: a script-dispatched pointerdown/keydown is not activation and must
+    // not start the score (SPEC: no sound before a user gesture), even where the browser's autoplay
+    // policy would let it play. The pre-hydration bootstrap rejects the same events the same way.
+    if (!event || event.isTrusted !== true) return;
     startFromGesture();
   }
 

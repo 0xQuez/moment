@@ -18,6 +18,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MouseEvent } from 'react';
 
 import { createVinylBarAudio } from '@/audio/vinyl-bar.js';
 import { AudioToggle } from '@/components/AudioToggle';
@@ -36,6 +37,7 @@ import { wrapHours } from '@/lib/clock';
 import { detectDeviceType, type DeviceType } from '@/lib/device';
 import { firstGestureBootstrapScript } from '@/lib/first-gesture';
 import { readMutedPreference, writeMutedPreference } from '@/lib/prefs';
+import { isTrustedInput } from '@/lib/trusted-input';
 import { loadVendor } from '@/lib/vendor-client';
 import {
   MESSAGE_MAX_CODE_POINTS,
@@ -421,7 +423,10 @@ export default function Page() {
 
   // ---------- mute ----------
 
-  const handleToggleMute = useCallback(() => {
+  const handleToggleMute = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    // Only a real click may unlock the score: a script-dispatched click is not a gesture, so it
+    // neither flips the mute preference nor starts audio (src/lib/trusted-input.ts).
+    if (!isTrustedInput(event)) return;
     setMuted((current) => {
       const next = !current;
       writeMutedPreference(next);

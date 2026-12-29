@@ -19,6 +19,7 @@ import { ReportButton } from '@/components/ReportButton';
 import { SiteHeader } from '@/components/SiteHeader';
 import { VendorScripts } from '@/components/VendorScripts';
 import { useMutedPreference } from '@/lib/use-muted';
+import { isTrustedInput } from '@/lib/trusted-input';
 import type { ExplanationRow, PublicMoment, SoundExplanation } from '@/lib/types';
 
 interface MomentDetailProps {
@@ -98,7 +99,10 @@ export function MomentDetail({ moment, explanations, sound = null }: MomentDetai
                 className="text-button"
                 aria-pressed={playing}
                 data-live-replay="1"
-                onClick={() => {
+                onClick={(event) => {
+                  // Only a real click is a gesture: a script-dispatched click changes nothing and
+                  // starts no audio (src/lib/trusted-input.ts).
+                  if (!isTrustedInput(event)) return;
                   // The tap is the autoplay gesture: prime the score before `playing` flips so the
                   // audio context resumes inside this trusted event path, not after the gate waits.
                   if (!playing) replayRef.current?.primeFromTap();
